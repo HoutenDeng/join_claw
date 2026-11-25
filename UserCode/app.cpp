@@ -22,14 +22,11 @@ namespace JoinClaw
     };
     volatile int photogateCount = 0;
     volatile int lastPhotogateCount = 0;
-    extern volatile bool clawFlag = false;
-    
-    
     } // namespace
 
     void setPhotogateCount(const bsp::gpio::GpioPinInput* ,uint32_t )
     {
-        photogateCount++;
+        photogateCount = photogateCount + 1;
     }
     
     void updateMotor()
@@ -39,15 +36,17 @@ namespace JoinClaw
             return;
         }
         lastPhotogateCount = photogateCount;
-        clawFlag = true;
-        
+    }
+    void initPhotogate()
+    {
+        bsp::gpio::RegisterExtiCallback(&photogate,setPhotogateCount);
     }
 
     } // namespace JoinClaw
 
 extern "C" void TIM5_Callback(TIM_HandleTypeDef* htim)
 {
-    if (htim != htim5)
+    if (htim != &htim5)
     {
         return;
     }
@@ -57,7 +56,7 @@ extern "C" void TIM5_Callback(TIM_HandleTypeDef* htim)
 extern "C" void Init(void* argument)
 {
     /* 初始化代码 */
-    bsp::gpio::RegisterExtiCallback(&photogate, JoinClaw::setPhotogateCount);
+    JoinClaw::initPhotogate();
     Check(HAL_TIM_RegisterCallback(&htim5, HAL_TIM_PERIOD_ELAPSED_CB_ID, TIM5_Callback) ==
           HAL_OK);
     Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);

@@ -1,4 +1,4 @@
-#include "gpmd/gpmd_esc.hpp"
+#include "gpmd_esc.hpp"
 
 #include <cmath>
 #include <cstdio>
