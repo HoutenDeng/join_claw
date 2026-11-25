@@ -16,7 +16,7 @@ extern "C" void ClawTask(void* argument)
     for (;;)
     {
         // 等待"触发"，最多等 1 tick（你的 tick=1 kHz，即 1 ms）
-        const std::uint32_t flags =
+        const uint32_t flags =
             osThreadFlagsWait(JoinClaw::kClawTriggerFlag, osFlagsWaitAny, 1U);
 
         const bool triggered = (flags & JoinClaw::kClawTriggerFlag) != 0U;
