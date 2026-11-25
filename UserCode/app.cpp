@@ -22,10 +22,12 @@ namespace JoinClaw
     };
     volatile int photogateCount = 0;
     volatile int lastPhotogateCount = 0;
-    extern volatile bool clawFlag = False;
+    extern volatile bool clawFlag = false;
+    
+    
     } // namespace
 
-    void setPhotogateCount()
+    void setPhotogateCount(const bsp::gpio::GpioPinInput* ,uint32_t )
     {
         photogateCount++;
     }
@@ -37,7 +39,7 @@ namespace JoinClaw
             return;
         }
         lastPhotogateCount = photogateCount;
-        clawFlag = True;
+        clawFlag = true;
         
     }
 
@@ -55,11 +57,16 @@ extern "C" void TIM5_Callback(TIM_HandleTypeDef* htim)
 extern "C" void Init(void* argument)
 {
     /* 初始化代码 */
-    bsp::gpio::RegisterExtiCallback(&photogate, setPhotogateCount);
+    bsp::gpio::RegisterExtiCallback(&photogate, JoinClaw::setPhotogateCount);
     Check(HAL_TIM_RegisterCallback(&htim5, HAL_TIM_PERIOD_ELAPSED_CB_ID, TIM5_Callback) ==
           HAL_OK);
     Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
-    osThreadNew(ClawTask, nullptr,nullptr);
+    static const osThreadAttr_t clawTaskAttr = {
+    .name       = "claw",
+    .stack_size = 2048,                      // 2 KB，够状态机 + 组帧
+    .priority   = (osPriority_t)osPriorityNormal,
+    };
+    osThreadNew(ClawTask, nullptr,&clawTaskAttr);
     /* 初始化完成后退出线程 */
     ETH_Init();
     osThreadExit();
