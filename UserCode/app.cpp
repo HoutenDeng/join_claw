@@ -1,11 +1,65 @@
 #include "eth/eth.hpp"
 #include "gpio_driver.hpp"
 #include "cmsis_os2.h"
+#include "main.h"
+#include "stm32h723xx.h"
+#include "tim.h"
+#include "claw.hpp"
+
+static void Check(bool success) //检查函数
+{
+    if (!success)
+    {
+    Error_Handler();
+    }
+}
+namespace JoinClaw
+{
+    namespace
+    {
+    bsp::gpio::GpioPinInput photogate{
+        GPIOB, KEY0_Pin
+    };
+    volatile int photogateCount = 0;
+    volatile int lastPhotogateCount = 0;
+    extern volatile bool clawFlag = False;
+    } // namespace
+
+    void setPhotogateCount()
+    {
+        photogateCount++;
+    }
+    
+    void updateMotor()
+    {
+        if (photogateCount == lastPhotogateCount)
+        {
+            return;
+        }
+        lastPhotogateCount = photogateCount;
+        clawFlag = True;
+        
+    }
+
+    } // namespace JoinClaw
+
+extern "C" void TIM5_Callback(TIM_HandleTypeDef* htim)
+{
+    if (htim != htim5)
+    {
+        return;
+    }
+    JoinClaw::updateMotor();
+}
 
 extern "C" void Init(void* argument)
 {
     /* 初始化代码 */
-
+    bsp::gpio::RegisterExtiCallback(&photogate, setPhotogateCount);
+    Check(HAL_TIM_RegisterCallback(&htim5, HAL_TIM_PERIOD_ELAPSED_CB_ID, TIM5_Callback) ==
+          HAL_OK);
+    Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
+    osThreadNew(ClawTask, nullptr,nullptr);
     /* 初始化完成后退出线程 */
     ETH_Init();
     osThreadExit();
