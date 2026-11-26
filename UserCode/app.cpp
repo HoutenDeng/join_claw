@@ -23,9 +23,8 @@ namespace JoinClaw
     bsp::gpio::GpioPinInput photogate{
         GPIOB, KEY0_Pin
     };
-    volatile int photogateCount = 0;
-    volatile int lastPhotogateCount = 0;
-    static bsp::can::Can canBus{hfdcan1};
+    bsp::can::Can canBus{ hfdcan1 };
+    bsp::can::IdFilter filter{};
     } // namespace
 
     /*函数的两个参数用不到，所以不需要写变量名*/
@@ -39,16 +38,31 @@ namespace JoinClaw
         bsp::gpio::RegisterExtiCallback(&photogate,setPhotogateCount);
     }
 
-    static void onEscFrame(const bsp::can::FrameView& frame) { /* ISR 里只拷数据 */ };
+    static void onEscFrame(const bsp::can::FrameView& frame) { /* ISR 里只拷数据 */ }
+
+    void CanInit()
+    {
+        filter.index   = 0;                              // element 下标，0~3 任选
+        filter.id_type = bsp::can::IdType::Standard;
+        filter.mode    = bsp::can::FilterMode::Mask;
+        filter.action  = bsp::can::FilterAction::Fifo0;
+        filter.id1     = kEscId;                         // 电调 config_id，默认 0
+        filter.id2     = 0x7FFU;                         // 掩码：11 位全比较
+        Check(canBus.configure_filter(filter) == bsp::can::Status::Ok);
+            // 2) 未命中的帧一律拒收（否则可能什么都收）
+        Check(canBus.configure_filter(bsp::can::GlobalFilter{}) == bsp::can::Status::Ok);
+        Check(canBus.register_callback(onEscFrame) == bsp::can::Status::Ok);
+        Check(canBus.start() == bsp::can::Status::Ok);
+    }
     } // namespace JoinClaw
+
+
 
 extern "C" void Init(void* argument)
 {
     /* 初始化代码 */
     JoinClaw::initPhotogate();
-    Check(JoinClaw::canBus.register_callback(JoinClaw::onEscFrame) == bsp::can::Status::Ok);
-    Check(JoinClaw::canBus.start() == bsp::can::Status::Ok);
-
+    JoinClaw::CanInit();
     static const osThreadAttr_t clawTaskAttr = {
     .name       = "claw",
     .stack_size = 2048,                      // 2 KB，够状态机 + 组帧
