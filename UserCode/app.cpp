@@ -8,6 +8,8 @@
 #include "tim.h"
 #include "claw.hpp"
 #include "can_driver.hpp"
+#include "gpmd_esc.hpp"
+#include <cstring>
 
 static void Check(bool success) //检查函数
 {
@@ -25,6 +27,8 @@ namespace JoinClaw
     };
     bsp::can::Can canBus{ hfdcan1 };
     bsp::can::IdFilter filter{};
+    volatile uint32_t g_seq = 0;
+    uint8_t g_raw[gpmd::kResponseBytes];
     } // namespace
 
     /*函数的两个参数用不到，所以不需要写变量名*/
@@ -38,7 +42,40 @@ namespace JoinClaw
         bsp::gpio::RegisterExtiCallback(&photogate,setPhotogateCount);
     }
 
-    static void onEscFrame(const bsp::can::FrameView& frame) { /* ISR 里只拷数据 */ }
+    static void onEscFrame(const bsp::can::FrameView& frame)
+    {
+        if (frame.data.size() < gpmd::kResponseBytes) return;
+        g_seq = g_seq+1;
+        memcpy(g_raw, frame.data.data(), gpmd::kResponseBytes);
+        __DMB();
+        g_seq = g_seq + 1;
+    }
+
+    bool takeFeedback(gpmd::Feedback& out)               // 任务里调
+    {
+        const uint32_t s0 = g_seq;
+        if (s0 == 0U || (s0 & 1U) != 0U) return false;
+        uint8_t tmp[gpmd::kResponseBytes];
+        memcpy(tmp, g_raw, sizeof tmp);
+        __DMB();
+        if (s0 != g_seq) return false;
+        return gpmd::parse_feedback({tmp, sizeof tmp}, out);
+    }
+
+    bool sendEscPosition(float deg)
+    {
+        uint8_t payload[gpmd::kRequestBytes];
+        gpmd::build_position_request(payload, deg);
+
+        bsp::can::FrameView frame{};
+        frame.header.id              = kEscId;
+        frame.header.id_type         = bsp::can::IdType::Standard;
+        frame.header.format          = bsp::can::FrameFormat::Fd;
+        frame.header.type            = bsp::can::FrameType::Data;
+        frame.header.bit_rate_switch = true;
+        frame.data                   = std::span<const uint8_t>(payload, gpmd::kRequestBytes);
+        return canBus.send(frame) != bsp::can::SendResult::NotStarted;
+    }
 
     void CanInit()
     {
@@ -66,7 +103,7 @@ extern "C" void Init(void* argument)
     static const osThreadAttr_t clawTaskAttr = {
     .name       = "claw",
     .stack_size = 2048,                      // 2 KB，够状态机 + 组帧
-    .priority   = (osPriority_t)osPriorityRealtime,
+    .priority   = (osPriority_t)osPriorityAboveNormal,
     };
     JoinClaw::clawTaskHandle = osThreadNew(ClawTask, nullptr, &clawTaskAttr);
     Check(JoinClaw::clawTaskHandle != nullptr);

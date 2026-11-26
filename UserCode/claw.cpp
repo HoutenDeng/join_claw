@@ -1,9 +1,12 @@
 #include "claw.hpp"
-#include "cmsis_os2.h"
+
 
 namespace JoinClaw
 {
 osThreadId_t clawTaskHandle = nullptr;
+gpmd::Move     move;
+gpmd::Feedback fb{};
+uint32_t  lastFrameMs = 0;
 
 void notifyClawTrigger()
 {
@@ -16,11 +19,19 @@ extern "C" void ClawTask(void* argument)
 {
     for (;;)
     {
-        // 等待"触发"，最多等 1 tick（你的 tick=1 kHz，即 1 ms）
-        const uint32_t flags =
-            osThreadFlagsWait(JoinClaw::kClawTriggerFlag, osFlagsWaitAny, osWaitForever);
+        const uint32_t flags = osThreadFlagsWait(JoinClaw::kClawTriggerFlag, osFlagsWaitAny, 1U);
+        const bool triggered = (flags & JoinClaw::kClawTriggerFlag) != 0U;
 
-        
-        
+        gpmd::Feedback newest;
+        if (JoinClaw::takeFeedback(newest)) { JoinClaw::fb = newest; JoinClaw::lastFrameMs = HAL_GetTick(); }
+
+        const bool fresh   = JoinClaw::lastFrameMs != 0U && (HAL_GetTick() - JoinClaw::lastFrameMs < 100U);
+        const bool idle    = JoinClaw::move.status() != gpmd::MoveStatus::Moving;
+
+        if (triggered && idle && fresh && JoinClaw::fb.mode != gpmd::Mode::Fault)
+            JoinClaw::move.start(JoinClaw::fb.position_deg, +2.0f,HAL_GetTick());
+
+       if (JoinClaw::move.poll(JoinClaw::fb, HAL_GetTick()) == gpmd::Action::SendTarget)
+        JoinClaw::sendEscPosition(JoinClaw::move.target_deg());
     }
 }
