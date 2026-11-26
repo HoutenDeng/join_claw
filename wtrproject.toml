@@ -8,5 +8,8 @@ ioc_file = "join_claw.ioc"
 packages = [
     "EthernetPHY::DP83822",
     "EthernetPHY::LwipPlatform",
+    "bsp::CANDriver",
+    "bsp::CANDriver2",
+    "bsp::GPIO_Driver",
     "memory::StaticObject",
 ]
