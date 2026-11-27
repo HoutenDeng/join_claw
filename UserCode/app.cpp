@@ -77,6 +77,22 @@ namespace JoinClaw
         return canBus.send(frame) != bsp::can::SendResult::NotStarted;
     }
 
+    bool sendEscStop()
+    {
+        uint8_t payload[gpmd::kRequestBytes];
+        gpmd::build_stop_request(payload);        // 模式填 1，其余清零
+
+        bsp::can::FrameView frame{};
+        frame.header.id              = kEscId;
+        frame.header.id_type         = bsp::can::IdType::Standard;
+        frame.header.format          = bsp::can::FrameFormat::Fd;
+        frame.header.type            = bsp::can::FrameType::Data;
+        frame.header.bit_rate_switch = true;
+        frame.data                   = std::span<const uint8_t>(payload, gpmd::kRequestBytes);
+
+        return canBus.send(frame) != bsp::can::SendResult::NotStarted;
+    }
+
     void CanInit()
     {
         filter.index   = 0;                              // element 下标，0~3 任选
@@ -100,6 +116,7 @@ extern "C" void Init(void* argument)
     /* 初始化代码 */
     JoinClaw::initPhotogate();
     JoinClaw::CanInit();
+    JoinClaw::sendEscStop();
     static const osThreadAttr_t clawTaskAttr = {
     .name       = "claw",
     .stack_size = 2048,                      // 2 KB，够状态机 + 组帧

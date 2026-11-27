@@ -13,6 +13,7 @@ inline constexpr uint32_t     kEscId           = 0U;
 
 bool takeFeedback(gpmd::Feedback& out);
 bool sendEscPosition(float deg);
+bool sendEscStop();
 
 /// 可在中断上下文调用
 void notifyClawTrigger();
