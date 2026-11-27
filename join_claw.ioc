@@ -288,6 +288,7 @@ LWIP.Version=v2.2.1_Cube
 LWIP0.BSP.STBoard=false
 LWIP0.BSP.api=BSP_COMPONENT_DRIVER
 LWIP0.BSP.component=USER_PHY
+LWIP0.BSP.condition=
 LWIP0.BSP.instance=USER_PHY
 LWIP0.BSP.ip=
 LWIP0.BSP.mode=
