@@ -29,6 +29,7 @@ inline constexpr std::size_t kResponseBytes  = 16U; ///< FDCAN 响应负载字�
 inline constexpr float       kDegreesPerTurn = 360.0F;
 
 /// 协议模式字节，取值与电调 `fdcan_com_t::mode_t` 一致。
+//这是电调模式，速度模式、位置模式之类的
 enum class Mode : std::uint8_t
 {
     Stop     = 1U,
@@ -55,7 +56,7 @@ struct MoveConfig
     float         tolerance_deg{1.0F};  ///< 到位判据，单位 deg。
 };
 
-/// 动作状态。
+/// 电机的动作状态。
 enum class MoveStatus : std::uint8_t
 {
     Idle,    ///< 未启动、已放弃或已结束。
@@ -66,6 +67,7 @@ enum class MoveStatus : std::uint8_t
 };
 
 /// Move::poll() 要求调用方执行的动作。
+// 这里的Action应该携程SendAction，表示发送帧的行为
 enum class Action : std::uint8_t
 {
     None,       ///< 本周期无需发送。
