@@ -21,8 +21,9 @@ using GPMDMotor = motors::GPMD;
 using MotorVelController = controllers::MotorVelController;
 using MotorTrajectory    = trajectory::MotorTrajectory<1>;
 
-volatile constexpr float motor_ref_deg = 720.0f;
-volatile float           motor_angle_deg = 0.0f;
+volatile float motor_ref_deg = 0.0f;
+volatile float motor_angle_deg = 0.0f;
+volatile float last_ref_deg = 0.0f
 constexpr uint16_t GPMDId = 187;
 
 static void Check(bool success) //检查函数
@@ -98,19 +99,26 @@ namespace JoinClaw
         Check(canBus.start() == bsp::can::Status::Ok);
     }
 
-    void waitAllConnected()
+    void app_device_enableControl()
     {
         while (!motor->isConnected())
         {
         osDelay(1);
         }
-        }
-
-    void app_device_enableControl()
-    {
         // 获取控制权，同时由 DM 驱动尝试发送使能包
         Check(motor_controller->enable());
         motor_controller->setRef(motor_ref_deg, 5.0f);
+    }
+
+    static void updateTarget()
+    {
+        const float ref = motor_ref_deg;
+        if (!std::isfinite(ref) || ref == last_ref_deg)
+            return;
+        
+        last_ref_deg = ref;
+        // 沿当前参考轨迹衔接； 求解失败时， setTarget 保留原轨迹。
+        motor_trajectory->setTarget(ref, trajectory::LinkMode::PreviousCurve);
     }
 
     void update_1kHz()
@@ -145,8 +153,9 @@ extern "C" void Init(void* argument)
     /* 初始化代码 */
     JoinClaw::initPhotogate();
     JoinClaw::AppDeviceInit();
-    JoinClaw::waitAllConnected();
+    Check(HAL_TIM_RegisterCallback(&htim5,HAL_TIM_PERIOD_ELAPSED_CB_ID,TIM_Callback_1kHz) == HAL_OK);
     JoinClaw::app_device_enableControl();
+    Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
     static const osThreadAttr_t clawTaskAttr = {
     .name       = "claw",
     .stack_size = 2048,                      // 2 KB，够状态机 + 组帧
