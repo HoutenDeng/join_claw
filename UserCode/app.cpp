@@ -8,6 +8,7 @@
 #include "tim.h"
 #include "claw.hpp"
 #include "can_driver.hpp"
+#include <cstdint>
 #include <cstring>
 #include "static_object.hpp"
 #include "gpmd.hpp"
@@ -21,7 +22,8 @@ using MotorVelController = controllers::MotorVelController;
 using MotorTrajectory    = trajectory::MotorTrajectory<1>;
 
 volatile constexpr float motor_ref_deg = 720.0f;
-volatile float motor_angle_deg = 0.0f;
+volatile float           motor_angle_deg = 0.0f;
+constexpr uint16_t GPMDId = 187;
 
 static void Check(bool success) //检查函数
 {
@@ -60,18 +62,7 @@ namespace JoinClaw
     {
         INIT_OBJECT(motor, {
         .can = canBus,
-        .id0 = 0x09,
-        .type = DMMotor::Type::S3519,
-        .mode = DMMotor::Mode::Vel,
-        // 必须与实际电调配置一致。
-        .pos_max_rad = 12.5f,
-        .vel_max_rad = 200.0f,
-        .tor_max = 10.0f,
-        .auto_zero = false,
-        .reverse = false,
-        .reduction_rate = 1.0f,
-        .can_fd_brs = true, //用来切换是否开启数据段加速。DM电机在5M波特率下该开关
-
+        .id = GPMDId
         });
 
 
@@ -91,7 +82,7 @@ namespace JoinClaw
         });
         
         //初始化0号CAN_Filter，掩码模式配置接收哪些ID的报文
-        Check(DMMotor::CAN_FilterInit(canBus, 0)
+        Check(GPMDMotor::CAN_FilterInit(canBus, 0,GPMDId)
         == bsp::can::Status::Ok);
 
         //配置对未命中的报文的处理方式（通过配置GlobalFilter来丢弃）
@@ -111,9 +102,6 @@ namespace JoinClaw
     {
         while (!motor->isConnected())
         {
-        // DM 按“一收一回”使用。
-        // 当前尚未使能，ping() 发送失能包以请求反馈。
-        motor->ping();
         osDelay(1);
         }
         }
@@ -127,7 +115,6 @@ namespace JoinClaw
 
     void update_1kHz()
     {
-        motor->ping();
         static unsigned tick = 0;
         ++tick;
         if (tick % 2 == 1)
