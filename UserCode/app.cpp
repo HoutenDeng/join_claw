@@ -8,15 +8,15 @@
 #include "tim.h"
 #include "claw.hpp"
 #include "can_driver.hpp"
-#include "gpmd_esc.hpp"
 #include <cstring>
 #include "static_object.hpp"
-#include "dm.hpp"
+#include "gpmd.hpp"
 #include "motor_vel_controller.hpp"
 #include "motor_trajectory.hpp"
 #include "watchdog.hpp"
 
-using DMMotor = motors::DMMotor;
+
+using GPMDMotor = motors::GPMD;
 using MotorVelController = controllers::MotorVelController;
 using MotorTrajectory    = trajectory::MotorTrajectory<1>;
 
@@ -38,7 +38,7 @@ namespace JoinClaw
         GPIOB, KEY0_Pin
     };
     bsp::can::Can canBus{ hfdcan1 };
-    memory::StaticObject<DMMotor> motor;
+    memory::StaticObject<GPMDMotor> motor;
     memory::StaticObject<MotorVelController> motor_controller;
     memory::StaticObject<MotorTrajectory> motor_trajectory;
     } // namespace
