@@ -10,6 +10,18 @@
 #include "can_driver.hpp"
 #include "gpmd_esc.hpp"
 #include <cstring>
+#include "static_object.hpp"
+#include "dm.hpp"
+#include "motor_vel_controller.hpp"
+#include "motor_trajectory.hpp"
+#include "watchdog.hpp"
+
+using DMMotor = motors::DMMotor;
+using MotorVelController = controllers::MotorVelController;
+using MotorTrajectory    = trajectory::MotorTrajectory<1>;
+
+volatile constexpr float motor_ref_deg = 720.0f;
+volatile float motor_angle_deg = 0.0f;
 
 static void Check(bool success) //检查函数
 {
@@ -26,9 +38,9 @@ namespace JoinClaw
         GPIOB, KEY0_Pin
     };
     bsp::can::Can canBus{ hfdcan1 };
-    bsp::can::IdFilter filter{};
-    volatile uint32_t g_seq = 0;
-    uint8_t g_raw[gpmd::kResponseBytes];
+    memory::StaticObject<DMMotor> motor;
+    memory::StaticObject<MotorVelController> motor_controller;
+    memory::StaticObject<MotorTrajectory> motor_trajectory;
     } // namespace
 
     /*函数的两个参数用不到，所以不需要写变量名*/
@@ -42,81 +54,112 @@ namespace JoinClaw
         bsp::gpio::RegisterExtiCallback(&photogate,setPhotogateCount);
     }
 
-    static void onEscFrame(const bsp::can::FrameView& frame)
+    
+
+    void AppDeviceInit()
     {
-        if (frame.data.size() < gpmd::kResponseBytes) return;
-        g_seq = g_seq+1;
-        memcpy(g_raw, frame.data.data(), gpmd::kResponseBytes);
-        __DMB();
-        g_seq = g_seq + 1;
-    }
+        INIT_OBJECT(motor, {
+        .can = canBus,
+        .id0 = 0x09,
+        .type = DMMotor::Type::S3519,
+        .mode = DMMotor::Mode::Vel,
+        // 必须与实际电调配置一致。
+        .pos_max_rad = 12.5f,
+        .vel_max_rad = 200.0f,
+        .tor_max = 10.0f,
+        .auto_zero = false,
+        .reverse = false,
+        .reduction_rate = 1.0f,
+        .can_fd_brs = true, //用来切换是否开启数据段加速。DM电机在5M波特率下该开关
 
-    bool takeFeedback(gpmd::Feedback& out)               // 任务里调
-    {
-        const uint32_t s0 = g_seq;
-        if (s0 == 0U || (s0 & 1U) != 0U) return false;
-        uint8_t tmp[gpmd::kResponseBytes];
-        memcpy(tmp, g_raw, sizeof tmp);
-        __DMB();
-        if (s0 != g_seq) return false;
-        return gpmd::parse_feedback({tmp, sizeof tmp}, out);
-    }
+        });
 
-    bool sendEscPosition(float deg)
-    {
-        uint8_t payload[gpmd::kRequestBytes];
-        gpmd::build_position_request(payload, deg);
 
-        bsp::can::FrameView frame{};
-        frame.header.id              = kEscId;
-        frame.header.id_type         = bsp::can::IdType::Standard;
-        frame.header.format          = bsp::can::FrameFormat::Fd;
-        frame.header.type            = bsp::can::FrameType::Data;
-        frame.header.bit_rate_switch = true;
-        frame.data                   = std::span<const uint8_t>(payload, gpmd::kRequestBytes);
-        return canBus.send(frame) != bsp::can::SendResult::NotStarted;
-    }
+        INIT_OBJECT(motor_controller,motor,{
+        .ctrl_mode = controllers::ControlMode::InternalVel,
+        .internal_set_ratio = 1,
+        });
 
-    bool sendEscStop()
-    {
-        uint8_t payload[gpmd::kRequestBytes];
-        gpmd::build_stop_request(payload);        // 模式填 1，其余清零
+        INIT_OBJECT(motor_trajectory, &*motor_controller, {
+        .max_spd = 90.0f, // deg/s
+        .max_acc = 180.0f, // deg/s²
+        .max_jerk = 720.0f, // deg/s³
+        }, {
+        .Kp = 4.0f,
+        .Kd = 0.0f,
+        .abs_output_max = 30.0f, // 位置补偿速度上限（deg/s）
+        });
+        
+        //初始化0号CAN_Filter，掩码模式配置接收哪些ID的报文
+        Check(DMMotor::CAN_FilterInit(canBus, 0)
+        == bsp::can::Status::Ok);
 
-        bsp::can::FrameView frame{};
-        frame.header.id              = kEscId;
-        frame.header.id_type         = bsp::can::IdType::Standard;
-        frame.header.format          = bsp::can::FrameFormat::Fd;
-        frame.header.type            = bsp::can::FrameType::Data;
-        frame.header.bit_rate_switch = true;
-        frame.data                   = std::span<const uint8_t>(payload, gpmd::kRequestBytes);
+        //配置对未命中的报文的处理方式（通过配置GlobalFilter来丢弃）
+        Check(canBus.configure_filter(bsp::can::GlobalFilter{})
+        == bsp::can::Status::Ok);
+        //TDC，即发送延时补偿。CAN控制器发数据时也需要从RX引脚回读总线电平看是否发送成功，这个
 
-        return canBus.send(frame) != bsp::can::SendResult::NotStarted;
-    }
-
-    void CanInit()
-    {
-        filter.index   = 0;                              // element 下标，0~3 任选
-        filter.id_type = bsp::can::IdType::Standard;
-        filter.mode    = bsp::can::FilterMode::Mask;
-        filter.action  = bsp::can::FilterAction::Fifo0;
-        filter.id1     = kEscId;                         // 电调 config_id，默认 0
-        filter.id2     = 0x7FFU;                         // 掩码：11 位全比较
-        Check(canBus.configure_filter(filter) == bsp::can::Status::Ok);
-            // 2) 未命中的帧一律拒收（否则可能什么都收）
-        Check(canBus.configure_filter(bsp::can::GlobalFilter{}) == bsp::can::Status::Ok);
-        Check(canBus.register_callback(onEscFrame) == bsp::can::Status::Ok);
+        Check(canBus.configure_tx_delay_compensation({.enabled=true,.offset_mtq=12,
+            .filter_mtq=0})
+        == bsp::can::Status::Ok);
+        //由于驱动库逻辑是在构造电机时就直接注册对应的回调函数，而start函数会把对应的总线回调注
+        // 册到HAL中，所以我们必须在构造电机之后再启动总线，否则会出现回调函数未注册的情况。
         Check(canBus.start() == bsp::can::Status::Ok);
     }
-    } // namespace JoinClaw
 
+    void waitAllConnected()
+    {
+        while (!motor->isConnected())
+        {
+        // DM 按“一收一回”使用。
+        // 当前尚未使能，ping() 发送失能包以请求反馈。
+        motor->ping();
+        osDelay(1);
+        }
+        }
+
+    void app_device_enableControl()
+    {
+        // 获取控制权，同时由 DM 驱动尝试发送使能包
+        Check(motor_controller->enable());
+        motor_controller->setRef(motor_ref_deg, 5.0f);
+    }
+
+    void update_1kHz()
+    {
+        motor->ping();
+        static unsigned tick = 0;
+        ++tick;
+        if (tick % 2 == 1)
+        motor_trajectory->errorUpdate(); // 奇数拍： 500 Hz
+        if (tick == 10)
+        {
+        motor_trajectory->profileUpdate(0.010f); // 第 10 拍： 100 Hz， 步长 10ms
+        tick = 0;
+        } motor_trajectory->controllerUpdate(); // 每拍： 1 kHz
+        motor_angle_deg = motor->getAngle();
+    }
+
+} // namespace JoinClaw
+
+    
+extern "C" void TIM_Callback_1kHz(TIM_HandleTypeDef* htim)
+{
+    if (htim != &htim5)
+    return;
+    //驱动库的看门狗服务， 每次更新时把snack喂狗， 每次收到电机反馈时补满snack， 如果snack被吃完了说明电机掉线了， 可以用来检测电机在线状态。
+    service::Watchdog::EatAll();
+    JoinClaw::update_1kHz();
+}
 
 
 extern "C" void Init(void* argument)
 {
     /* 初始化代码 */
     JoinClaw::initPhotogate();
-    JoinClaw::CanInit();
-    JoinClaw::sendEscStop();
+    JoinClaw::AppDeviceInit();
+    JoinClaw::waitAllConnected();
+    JoinClaw::app_device_enableControl();
     static const osThreadAttr_t clawTaskAttr = {
     .name       = "claw",
     .stack_size = 2048,                      // 2 KB，够状态机 + 组帧
