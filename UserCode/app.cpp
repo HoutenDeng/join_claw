@@ -50,7 +50,7 @@ namespace JoinClaw
     /*函数的两个参数用不到，所以不需要写变量名*/
     void setPhotogateCount(const bsp::gpio::GpioPinInput* ,uint32_t )
     {
-        motor_ref_deg = 720.0f;
+        motor_ref_deg = 360.0f;
     }
 
     void initPhotogate()
