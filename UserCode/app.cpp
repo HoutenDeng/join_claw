@@ -14,6 +14,7 @@
 #include "motor_vel_controller.hpp"
 #include "motor_trajectory.hpp"
 #include "watchdog.hpp"
+#include <cmath>
 
 
 using GPMDMotor = motors::GPMD;
@@ -22,7 +23,6 @@ using MotorTrajectory    = trajectory::MotorTrajectory<1>;
 
 volatile float motor_ref_deg = 0.0f;
 volatile float motor_angle_deg = 0.0f;
-volatile float last_ref_deg    = 0.0f;
 constexpr uint16_t GPMDId = 187;
 
 
@@ -100,11 +100,13 @@ namespace JoinClaw
         Check(canBus.start() == bsp::can::Status::Ok);
     }
 
+    float last_ref_deg    = 0.0f;
+
     void app_device_enableControl()
     {
-        // 获取控制权，同时由 DM 驱动尝试发送使能包
-        Check(motor_controller->enable());
-        motor_controller->setRef(motor_ref_deg, 5.0f);
+        Check(motor_trajectory->enable());
+        last_ref_deg = motor_ref_deg;
+        Check(motor_trajectory->setTarget(last_ref_deg));
     }
 
     static void updateTarget()
@@ -154,6 +156,7 @@ extern "C" void Init(void* argument)
     JoinClaw::AppDeviceInit();
     Check(HAL_TIM_RegisterCallback(&htim5,HAL_TIM_PERIOD_ELAPSED_CB_ID,TIM_Callback_1kHz) == HAL_OK);
     JoinClaw::app_device_enableControl();
+    Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
     /* 初始化完成后退出线程 */
     ETH_Init();
     osThreadExit();
