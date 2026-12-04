@@ -21,7 +21,7 @@ using GPMDMotor = motors::GPMD;
 using MotorVelController = controllers::MotorVelController;
 using MotorTrajectory    = trajectory::MotorTrajectory<1>;
 
-volatile float motor_ref_deg = 0.0f;
+volatile float motor_ref_deg = 720.0f;
 volatile float motor_angle_deg = 0.0f;
 constexpr uint16_t GPMDId = 187;
 
@@ -122,7 +122,6 @@ namespace JoinClaw
 
     void update_1kHz()
     {
-        updateTarget();
         static unsigned tick = 0;
         ++tick;
         if (tick % 2 == 1)
