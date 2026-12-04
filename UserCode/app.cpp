@@ -6,7 +6,6 @@
 #include "main.h"
 #include "stm32h723xx.h"
 #include "tim.h"
-#include "claw.hpp"
 #include "can_driver.hpp"
 #include <cstdint>
 #include <cstring>
@@ -23,8 +22,9 @@ using MotorTrajectory    = trajectory::MotorTrajectory<1>;
 
 volatile float motor_ref_deg = 0.0f;
 volatile float motor_angle_deg = 0.0f;
-volatile float last_ref_deg = 0.0f
+volatile float last_ref_deg    = 0.0f;
 constexpr uint16_t GPMDId = 187;
+
 
 static void Check(bool success) //检查函数
 {
@@ -46,10 +46,11 @@ namespace JoinClaw
     memory::StaticObject<MotorTrajectory> motor_trajectory;
     } // namespace
 
+
     /*函数的两个参数用不到，所以不需要写变量名*/
     void setPhotogateCount(const bsp::gpio::GpioPinInput* ,uint32_t )
     {
-        notifyClawTrigger();
+        motor_ref_deg = 720.0f;
     }
 
     void initPhotogate()
@@ -101,10 +102,6 @@ namespace JoinClaw
 
     void app_device_enableControl()
     {
-        while (!motor->isConnected())
-        {
-        osDelay(1);
-        }
         // 获取控制权，同时由 DM 驱动尝试发送使能包
         Check(motor_controller->enable());
         motor_controller->setRef(motor_ref_deg, 5.0f);
@@ -123,15 +120,17 @@ namespace JoinClaw
 
     void update_1kHz()
     {
+        updateTarget();
         static unsigned tick = 0;
         ++tick;
         if (tick % 2 == 1)
-        motor_trajectory->errorUpdate(); // 奇数拍： 500 Hz
+            motor_trajectory->errorUpdate(); // 奇数拍： 500 Hz
         if (tick == 10)
         {
-        motor_trajectory->profileUpdate(0.010f); // 第 10 拍： 100 Hz， 步长 10ms
-        tick = 0;
-        } motor_trajectory->controllerUpdate(); // 每拍： 1 kHz
+            motor_trajectory->profileUpdate(0.010f); // 第 10 拍： 100 Hz， 步长 10ms
+            tick = 0;
+        }
+        motor_trajectory->controllerUpdate(); // 每拍： 1 kHz
         motor_angle_deg = motor->getAngle();
     }
 
@@ -155,15 +154,6 @@ extern "C" void Init(void* argument)
     JoinClaw::AppDeviceInit();
     Check(HAL_TIM_RegisterCallback(&htim5,HAL_TIM_PERIOD_ELAPSED_CB_ID,TIM_Callback_1kHz) == HAL_OK);
     JoinClaw::app_device_enableControl();
-    Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
-    static const osThreadAttr_t clawTaskAttr = {
-    .name       = "claw",
-    .stack_size = 2048,                      // 2 KB，够状态机 + 组帧
-    .priority   = (osPriority_t)osPriorityAboveNormal,
-    };
-    JoinClaw::clawTaskHandle = osThreadNew(ClawTask, nullptr, &clawTaskAttr);
-    Check(JoinClaw::clawTaskHandle != nullptr);
-    
     /* 初始化完成后退出线程 */
     ETH_Init();
     osThreadExit();
