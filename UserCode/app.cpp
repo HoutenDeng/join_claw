@@ -21,8 +21,9 @@ using GPMDMotor = motors::GPMD;
 using MotorVelController = controllers::MotorVelController;
 using MotorTrajectory    = trajectory::MotorTrajectory<1>;
 
-volatile float motor_ref_deg = 720.0f;
+volatile float motor_ref_deg = 100.0f;
 volatile float motor_angle_deg = 0.0f;
+volatile float start_deg = 0.0f;
 constexpr uint16_t GPMDId = 187;
 
 
@@ -98,12 +99,25 @@ namespace JoinClaw
         //由于驱动库逻辑是在构造电机时就直接注册对应的回调函数，而start函数会把对应的总线回调注
         // 册到HAL中，所以我们必须在构造电机之后再启动总线，否则会出现回调函数未注册的情况。
         Check(canBus.start() == bsp::can::Status::Ok);
+
+        
     }
 
-    float last_ref_deg    = 0.0f;
+    float last_ref_deg = 0.0f;
+
+    void WaitAllConnected()
+    {
+        while (!motor->isConnected())
+        {
+            motor->setReady();
+            osDelay(1);
+        }
+    }
 
     void app_device_enableControl()
     {
+        start_deg = motor->getAngle();
+        motor_ref_deg = start_deg + 100.0f;
         Check(motor_trajectory->enable());
         last_ref_deg = motor_ref_deg;
         Check(motor_trajectory->setTarget(last_ref_deg));
@@ -120,7 +134,23 @@ namespace JoinClaw
         motor_trajectory->setTarget(ref, trajectory::LinkMode::PreviousCurve);
     }
 
+
     void update_1kHz()
+    {
+        motor_angle_deg = motor->getAngle();
+        if (motor_angle_deg - start_deg > 100.0f)
+        {
+            motor_ref_deg = start_deg;
+        }
+        if (motor_angle_deg - start_deg < 0.0f)
+        {
+            motor_ref_deg = start_deg + 100.0f;
+        }
+        motor->setInternalPosition(motor_ref_deg, 0.0f);
+    }
+
+    
+    void update_1kHz_1()
     {
         static unsigned tick = 0;
         ++tick;
@@ -153,6 +183,7 @@ extern "C" void Init(void* argument)
     /* 初始化代码 */
     JoinClaw::initPhotogate();
     JoinClaw::AppDeviceInit();
+    JoinClaw::WaitAllConnected();
     Check(HAL_TIM_RegisterCallback(&htim5,HAL_TIM_PERIOD_ELAPSED_CB_ID,TIM_Callback_1kHz) == HAL_OK);
     JoinClaw::app_device_enableControl();
     Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);

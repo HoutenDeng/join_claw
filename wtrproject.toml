@@ -10,6 +10,7 @@ packages = [
     "EthernetPHY::LwipPlatform",
     "MotorController::VelController",
     "MotorDrivers::DM",
+    "MotorDrivers::GPMD",
     "Trajectory::MotorTrajectory",
     "VelocityProfile::Core",
     "bsp::CANDriver2",
