@@ -148,7 +148,7 @@ namespace JoinClaw
         {
             motor_ref_deg = start_deg + 100.0f;
         }
-        if(cnt >= 10){
+        if(cnt >= 50){
             motor->setInternalPosition(motor_ref_deg, 0.0f);
             cnt = 0;
         }
