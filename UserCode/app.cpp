@@ -15,6 +15,7 @@
 #include "motor_trajectory.hpp"
 #include "watchdog.hpp"
 #include <cmath>
+#include "driverboard.hpp"
 
 
 using GPMDMotor = motors::GPMD;
@@ -38,28 +39,18 @@ namespace JoinClaw
 {
     namespace
     {
+    inline constexpr std::uint8_t  kGateMask     = 1U << 0U; // 光电门在气动板第 1 路输入
     bsp::gpio::GpioPinInput photogate{
         GPIOB, KEY0_Pin
     };
     bsp::can::Can canBus{ hfdcan1 };
     memory::StaticObject<GPMDMotor> motor;
     memory::StaticObject<MotorVelController> motor_controller;
-    memory::StaticObject<MotorTrajectory> motor_trajectory;
-    } // namespace
-
-
-    /*函数的两个参数用不到，所以不需要写变量名*/
-    void setPhotogateCount(const bsp::gpio::GpioPinInput* ,uint32_t )
-    {
-        motor_ref_deg = 360.0f;
-    }
-
-    void initPhotogate()
-    {
-        bsp::gpio::RegisterExtiCallback(&photogate,setPhotogateCount);
-    }
-
+    memory::StaticObject<MotorTrajectory>    motor_trajectory;
+    bsp::can::Can pneumaticBus{ hfdcan2 };   // 新增
+    DriverBoard pneumatic{ pneumaticBus };   // 新增，默认 Immediate 模式
     
+    } // namespace
 
     void AppDeviceInit()
     {
@@ -99,11 +90,14 @@ namespace JoinClaw
         //由于驱动库逻辑是在构造电机时就直接注册对应的回调函数，而start函数会把对应的总线回调注
         // 册到HAL中，所以我们必须在构造电机之后再启动总线，否则会出现回调函数未注册的情况。
         Check(canBus.start() == bsp::can::Status::Ok);
-
-        
     }
 
-    float last_ref_deg = 0.0f;
+    void PneumaticInit()
+    {
+        // hfdcan2 已由 MX_FDCAN2_Init() 按 1M/5M FD+BRS 配好。
+        // start() 负责配过滤器/TDC、注册接收回调、启动总线；必须在任务上下文调用。
+        Check(pneumatic.start());
+    }
 
     void WaitAllConnected()
     {
@@ -117,21 +111,6 @@ namespace JoinClaw
     void app_device_enableControl()
     {
         start_deg = motor->getAngle();
-        motor_ref_deg = start_deg + 100.0f;
-        Check(motor_trajectory->enable());
-        last_ref_deg = motor_ref_deg;
-        Check(motor_trajectory->setTarget(last_ref_deg));
-    }
-
-    static void updateTarget()
-    {
-        const float ref = motor_ref_deg;
-        if (!std::isfinite(ref) || ref == last_ref_deg)
-            return;
-        
-        last_ref_deg = ref;
-        // 沿当前参考轨迹衔接； 求解失败时， setTarget 保留原轨迹。
-        motor_trajectory->setTarget(ref, trajectory::LinkMode::PreviousCurve);
     }
 
 
@@ -140,19 +119,25 @@ namespace JoinClaw
         static int cnt = 0;
         cnt++;
         motor_angle_deg = motor->getAngle();
-        if (motor_angle_deg - start_deg > 100.0f)
-        {
-            motor_ref_deg = start_deg;
-        }
-        if (motor_angle_deg - start_deg < 0.0f)
-        {
-            motor_ref_deg = start_deg + 100.0f;
-        }
         if(cnt >= 50){
             motor->setInternalPosition(motor_ref_deg, 0.0f);
             cnt = 0;
         }
     }
+
+    void PollPneumatic1kHz()
+    {
+        static std::uint8_t last = 0U;
+        const std::uint8_t now = pneumatic.getInputs();
+
+        // 光电门接在第 1 路输入：输入被拉低（遮挡）= 触发
+        if ((now & kGateMask) != 0U && (last & kGateMask) == 0U)
+        {
+            motor_ref_deg = start_deg + 100.0f;
+        }
+        last = now;
+    }
+
 
 
 } // namespace JoinClaw
@@ -165,13 +150,14 @@ extern "C" void TIM_Callback_1kHz(TIM_HandleTypeDef* htim)
     //驱动库的看门狗服务， 每次更新时把snack喂狗， 每次收到电机反馈时补满snack， 如果snack被吃完了说明电机掉线了， 可以用来检测电机在线状态。
     service::Watchdog::EatAll();
     JoinClaw::update_1kHz();
+    JoinClaw::PollPneumatic1kHz();
 }
 
 
 extern "C" void Init(void* argument)
 {
     /* 初始化代码 */
-    JoinClaw::initPhotogate();
+    JoinClaw::PneumaticInit();
     JoinClaw::AppDeviceInit();
     JoinClaw::WaitAllConnected();
     Check(HAL_TIM_RegisterCallback(&htim5,HAL_TIM_PERIOD_ELAPSED_CB_ID,TIM_Callback_1kHz) == HAL_OK);
