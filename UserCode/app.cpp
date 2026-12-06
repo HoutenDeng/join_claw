@@ -40,9 +40,6 @@ namespace JoinClaw
     namespace
     {
     inline constexpr std::uint8_t  kGateMask     = 1U << 0U; // 光电门在气动板第 1 路输入
-    bsp::gpio::GpioPinInput photogate{
-        GPIOB, KEY0_Pin
-    };
     bsp::can::Can canBus{ hfdcan1 };
     memory::StaticObject<GPMDMotor> motor;
     memory::StaticObject<MotorVelController> motor_controller;
@@ -111,6 +108,7 @@ namespace JoinClaw
     void app_device_enableControl()
     {
         start_deg = motor->getAngle();
+        motor_ref_deg = start_deg;
     }
 
 
