@@ -137,6 +137,8 @@ namespace JoinClaw
 
     void update_1kHz()
     {
+        static int cnt = 0;
+        cnt++;
         motor_angle_deg = motor->getAngle();
         if (motor_angle_deg - start_deg > 100.0f)
         {
@@ -146,24 +148,12 @@ namespace JoinClaw
         {
             motor_ref_deg = start_deg + 100.0f;
         }
-        motor->setInternalPosition(motor_ref_deg, 0.0f);
+        if(cnt >= 10){
+            motor->setInternalPosition(motor_ref_deg, 0.0f);
+            cnt = 0;
+        }
     }
 
-    
-    void update_1kHz_1()
-    {
-        static unsigned tick = 0;
-        ++tick;
-        if (tick % 2 == 1)
-            motor_trajectory->errorUpdate(); // 奇数拍： 500 Hz
-        if (tick == 10)
-        {
-            motor_trajectory->profileUpdate(0.010f); // 第 10 拍： 100 Hz， 步长 10ms
-            tick = 0;
-        }
-        motor_trajectory->controllerUpdate(); // 每拍： 1 kHz
-        motor_angle_deg = motor->getAngle();
-    }
 
 } // namespace JoinClaw
 
