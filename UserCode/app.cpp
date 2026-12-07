@@ -39,7 +39,8 @@ namespace JoinClaw
 {
     namespace
     {
-    inline constexpr std::uint8_t  kGateMask     = 1U << 0U; // 光电门在气动板第 1 路输入
+    inline constexpr std::uint8_t kGateMask = 1U << 0U; // 光电门在气动板第 1 路输入
+    inline constexpr uint8_t kCylinderMask = 1U << 1U; //气缸在第2路输出
     bsp::can::Can canBus{ hfdcan1 };
     memory::StaticObject<GPMDMotor> motor;
     memory::StaticObject<MotorVelController> motor_controller;
@@ -117,6 +118,10 @@ namespace JoinClaw
         static int cnt = 0;
         cnt++;
         motor_angle_deg = motor->getAngle();
+        if (std::abs(motor_angle_deg - motor_ref_deg) < 2)
+        {
+            pneumatic.setOutputOnImmediately(kCylinderMask);
+        }
         if(cnt >= 50){
             motor->setInternalPosition(motor_ref_deg, 0.0f);
             cnt = 0;
