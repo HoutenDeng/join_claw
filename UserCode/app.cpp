@@ -41,6 +41,8 @@ namespace JoinClaw
     {
     inline constexpr std::uint8_t kGateMask = 1U << 0U; // 光电门在气动板第 1 路输入
     inline constexpr uint8_t kCylinderMask = 1U << 1U; //气缸在第2路输出
+    inline constexpr uint8_t      kGateMask2 = 1U << 2U;
+    inline int kGateFlag = 0;
     bsp::can::Can canBus{ hfdcan1 };
     memory::StaticObject<GPMDMotor> motor;
     memory::StaticObject<MotorVelController> motor_controller;
@@ -134,9 +136,14 @@ namespace JoinClaw
         const std::uint8_t now = pneumatic.getInputs();
 
         // 光电门接在第 1 路输入：输入被拉低（遮挡）= 触发
-        if ((now & kGateMask) != 0U && (last & kGateMask) == 0U)
+        if ((now & kGateMask) != 0U && (last & kGateMask) == 0U && kGateFlag == 0)
         {
-            motor_ref_deg = start_deg + 100.0f;
+            motor_ref_deg = start_deg + 620.0f;
+            kGateFlag = 1;
+        }
+        if ((now & kGateMask2) != 0U && (last & kGateMask2) == 0U && kGateFlag)
+        {
+            motor_ref_deg = start_deg;
         }
         last = now;
     }
