@@ -1,3 +1,6 @@
+#ifndef JOIN_CLAW_USERCODE_APP_H_
+#define JOIN_CLAW_USERCODE_APP_H_
+
 #include "can_driver_types.hpp"
 #include "eth/eth.hpp"
 #include "fdcan.h"
@@ -19,11 +22,15 @@
 
 namespace join_claw
 {
+
+inline constexpr uint16_t     kGpmdId         = 6;
+inline constexpr std::uint8_t kGateMask       = 1U << 0U; // 光电门在气动板第 1 路输入
+
+
 void AppDeviceInit();
 
 enum class ClawState
 {
-    kReady,
     kGet,
     kRelease,
 };
@@ -38,3 +45,5 @@ void update_1kHz();
 
 void PollPneumatic1kHz();
 } // namespace join_claw
+
+#endif // JOIN_CLAW_USERCODE_APP_H_
