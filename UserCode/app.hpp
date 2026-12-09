@@ -44,6 +44,14 @@ void app_device_enableControl();
 void update_1kHz();
 
 void PollPneumatic1kHz();
+
+inline void Check(bool success)
+{
+    if (!success)
+    {
+        Error_Handler();
+    }
+}
 } // namespace join_claw
 
 #endif // JOIN_CLAW_USERCODE_APP_H_

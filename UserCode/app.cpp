@@ -4,20 +4,14 @@ using GPMDMotor          = motors::GPMD;
 using MotorVelController = controllers::MotorVelController;
 using MotorTrajectory    = trajectory::MotorTrajectory<1>;
 
-static void Check(bool success)
-{
-    if (!success)
-    {
-        Error_Handler();
-    }
-}
+
 namespace join_claw
 {
 namespace
 {
-static volatile float motor_ref_deg   = 100.0f;
-static volatile float motor_angle_deg = 0.0f;
-static volatile float start_deg       = 0.0f;
+volatile float motor_ref_deg   = 100.0f;
+volatile float motor_angle_deg = 0.0f;
+volatile float start_deg       = 0.0f;
 
 bsp::can::Can                            can_bus{ hfdcan1 };
 memory::StaticObject<GPMDMotor>          motor;
@@ -153,10 +147,10 @@ extern "C" void Init(void* argument)
     join_claw::PneumaticInit();
     join_claw::AppDeviceInit();
     join_claw::WaitAllConnected();
-    Check(HAL_TIM_RegisterCallback(&htim5, HAL_TIM_PERIOD_ELAPSED_CB_ID, TIM_Callback_1kHz) ==
+    join_claw::Check(HAL_TIM_RegisterCallback(&htim5, HAL_TIM_PERIOD_ELAPSED_CB_ID, TIM_Callback_1kHz) ==
           HAL_OK);
     join_claw::app_device_enableControl();
-    Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
+    join_claw::Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
     /* 初始化完成后退出线程 */
     ETH_Init();
     osThreadExit();
