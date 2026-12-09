@@ -1,21 +1,4 @@
-#include "can_driver_types.hpp"
-#include "eth/eth.hpp"
-#include "fdcan.h"
-#include "gpio_driver.hpp"
-#include "cmsis_os2.h"
-#include "main.h"
-#include "stm32h723xx.h"
-#include "tim.h"
-#include "can_driver.hpp"
-#include <cstdint>
-#include <cstring>
-#include "static_object.hpp"
-#include "gpmd.hpp"
-#include "motor_vel_controller.hpp"
-#include "motor_trajectory.hpp"
-#include "watchdog.hpp"
-#include <cmath>
-#include "driverboard.hpp"
+#include "app.hpp"
 
 using GPMDMotor          = motors::GPMD;
 using MotorVelController = controllers::MotorVelController;
@@ -24,7 +7,7 @@ using MotorTrajectory    = trajectory::MotorTrajectory<1>;
 volatile float     motor_ref_deg   = 100.0f;
 volatile float     motor_angle_deg = 0.0f;
 volatile float     start_deg       = 0.0f;
-constexpr uint16_t GPMDId          = 187;
+constexpr uint16_t GPMDId          = 6;
 
 static void Check(bool success) // 检查函数
 {
@@ -79,7 +62,8 @@ void AppDeviceInit()
 
     // 配置对未命中的报文的处理方式（通过配置GlobalFilter来丢弃）
     Check(canBus.configure_filter(bsp::can::GlobalFilter{}) == bsp::can::Status::Ok);
-    // TDC，即发送延时补偿。CAN控制器发数据时也需要从RX引脚回读总线电平看是否发送成功，这个
+    // TDC，即发送延时补偿。CAN控制器发数据时也需要从RX引脚回读总线电平看是否发送成功，这个回路存在延迟，
+    // 需要利用TDC来延后采样时间防止判定为错帧
 
     Check(canBus.configure_tx_delay_compensation(
                   { .enabled = true, .offset_mtq = 12, .filter_mtq = 0 }) == bsp::can::Status::Ok);
