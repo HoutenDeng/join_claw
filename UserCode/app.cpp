@@ -85,14 +85,8 @@ void app_device_enableControl()
 
 void update_1kHz()
 {
-    static int cnt = 0;
-    cnt++;
     motor_angle_deg = motor->getAngle();
-    if (cnt >= 1)
-    {
-        motor->setInternalPosition(motor_ref_deg, 0.0f);
-        cnt = 0;
-    }
+    motor->setInternalPosition(motor_ref_deg, 0.0f);
 }
 
 /**
