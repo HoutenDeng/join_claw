@@ -23,9 +23,9 @@
 namespace join_claw
 {
 
-inline constexpr uint16_t     kGpmdId         = 6;
-inline constexpr std::uint8_t kGateMask       = 1U << 0U; // 光电门在气动板第 1 路输入
-
+inline constexpr uint16_t kGpmdId    = 6;
+inline constexpr uint8_t  kGateMask1 = 1U << 0U; // 用来夹块
+inline constexpr uint8_t  kGateMask2 = 1U << 1U; // 用来和br交接
 
 void AppDeviceInit();
 
