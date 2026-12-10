@@ -95,10 +95,14 @@ void update_1kHz()
     }
 }
 
+/**
+ * @brief 检测光电门触发，改变电机目标位置。用上升沿检测光电门触发。
+ *
+ */
 void PollPneumatic1kHz()
 {
-    static std::uint8_t last = 0U;
-    const std::uint8_t  now  = pneumatic.getInputs();
+    static uint8_t last = 0U;
+    const uint8_t  now  = pneumatic.getInputs();
 
     // 夹爪光电门触发
     if ((now & kGateMask1) != 0U && (last & kGateMask1) == 0U)
