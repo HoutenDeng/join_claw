@@ -39,8 +39,6 @@ void PneumaticInit();
 
 void WaitAllConnected();
 
-void app_device_enableControl();
-
 void update_1kHz();
 
 void PollPneumatic1kHz();

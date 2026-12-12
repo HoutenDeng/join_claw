@@ -125,7 +125,7 @@ void PollPneumatic1kHz()
         {
         case ClawState::kGet:
         {
-            motor_ref_deg = start_deg;
+            motor_ref_deg = motor_start_deg;
             claw_state    = ClawState::kRelease;
             break;
         }
@@ -200,7 +200,6 @@ extern "C" void Init(void* argument)
     join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
                                               HAL_TIM_PERIOD_ELAPSED_CB_ID,
                                               TIM_Callback_1kHz) == HAL_OK);
-    join_claw::app_device_enableControl();
     join_claw::Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
     /* 初始化完成后退出线程 */
     ETH_Init();
