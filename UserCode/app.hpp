@@ -52,6 +52,8 @@ inline void Check(bool success)
         Error_Handler();
     }
 }
+
+void ResetClaw();
 } // namespace join_claw
 
 #endif // JOIN_CLAW_USERCODE_APP_H_

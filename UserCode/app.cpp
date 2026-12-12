@@ -1,9 +1,9 @@
 #include "app.hpp"
+#include "cmsis_os2.h"
 
 using GPMDMotor          = motors::GPMD;
 using MotorVelController = controllers::MotorVelController;
 using MotorTrajectory    = trajectory::MotorTrajectory<1>;
-
 
 namespace join_claw
 {
@@ -11,7 +11,7 @@ namespace
 {
 volatile float motor_ref_deg   = 100.0f;
 volatile float motor_angle_deg = 0.0f;
-volatile float start_deg       = 0.0f;
+volatile float motor_start_deg = 0.0f;
 
 bsp::can::Can                            can_bus{ hfdcan1 };
 memory::StaticObject<GPMDMotor>          motor;
@@ -78,22 +78,10 @@ void WaitAllConnected()
     }
 }
 
-void app_device_enableControl()
-{
-    start_deg     = motor->getAngle();
-    motor_ref_deg = start_deg;
-}
-
 void update_1kHz()
 {
-    static int cnt = 0;
-    cnt++;
     motor_angle_deg = motor->getAngle();
-    if (cnt >= 1)
-    {
-        motor->setInternalPosition(motor_ref_deg, 0.0f);
-        cnt = 0;
-    }
+    motor->setInternalPosition(motor_ref_deg, 0.0f);
 }
 
 void PollPneumatic1kHz()
@@ -108,13 +96,13 @@ void PollPneumatic1kHz()
         {
         case ClawState::kGet:
         {
-            motor_ref_deg = start_deg;
+            motor_ref_deg = motor_start_deg;
             claw_state    = ClawState::kRelease;
             break;
         }
         case ClawState::kRelease:
         {
-            motor_ref_deg = start_deg + 620.0f;
+            motor_ref_deg = motor_start_deg + 620.0f;
             claw_state    = ClawState::kGet;
             break;
         }
@@ -126,6 +114,37 @@ void PollPneumatic1kHz()
         }
     }
     last = now;
+}
+
+void ResetClaw()
+{
+    constexpr float    kStepDeg     = 10.0f; // 单步幅度：用它限速
+    constexpr uint32_t kSampleMs    = 60;    // 采样周期
+    constexpr float    kStillEpsDeg = 0.5f;  // 变化小于此值视为“没动”
+    constexpr uint32_t kStallMs     = 240;   // 连续多久没动算堵转
+
+    float    last  = motor->getAngle();
+    uint32_t still = 0;
+
+    for (;;)
+    {
+        motor_angle_deg = motor->getAngle();
+        motor_ref_deg   = motor_angle_deg - kStepDeg;
+        motor->setInternalPosition(motor_ref_deg, 0.0f);
+
+        osDelay(kSampleMs);
+
+        const float now = motor->getAngle();
+        still           = (std::abs(now - last) < kStillEpsDeg) ? still + kSampleMs : 0;
+        last            = now;
+
+        if (still >= kStallMs) // 顶到限位
+            break;
+    }
+    
+    motor_start_deg = motor->getAngle();
+    motor_ref_deg   = motor_start_deg;
+    motor->setInternalPosition(motor_ref_deg, 0.0f);
 }
 
 } // namespace join_claw
@@ -147,9 +166,10 @@ extern "C" void Init(void* argument)
     join_claw::PneumaticInit();
     join_claw::AppDeviceInit();
     join_claw::WaitAllConnected();
-    join_claw::Check(HAL_TIM_RegisterCallback(&htim5, HAL_TIM_PERIOD_ELAPSED_CB_ID, TIM_Callback_1kHz) ==
-          HAL_OK);
-    join_claw::app_device_enableControl();
+    join_claw::ResetClaw();
+    join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
+                                              HAL_TIM_PERIOD_ELAPSED_CB_ID,
+                                              TIM_Callback_1kHz) == HAL_OK);
     join_claw::Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
     /* 初始化完成后退出线程 */
     ETH_Init();
