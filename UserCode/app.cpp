@@ -84,13 +84,17 @@ void update_1kHz()
     motor->setInternalPosition(motor_ref_deg, 0.0f);
 }
 
+/**
+ * @brief 检测光电门触发，改变电机目标位置。用上升沿检测光电门触发。
+ *
+ */
 void PollPneumatic1kHz()
 {
-    static std::uint8_t last = 0U;
-    const std::uint8_t  now  = pneumatic.getInputs();
+    static uint8_t last = 0U;
+    const uint8_t  now  = pneumatic.getInputs();
 
-    // 光电门接在第 1 路输入：输入被拉低（遮挡）= 触发
-    if ((now & kGateMask) != 0U && (last & kGateMask) == 0U)
+    // 夹爪光电门触发
+    if ((now & kGateMask1) != 0U && (last & kGateMask1) == 0U)
     {
         switch (claw_state)
         {
@@ -104,6 +108,29 @@ void PollPneumatic1kHz()
         {
             motor_ref_deg = motor_start_deg + 620.0f;
             claw_state    = ClawState::kGet;
+            break;
+        }
+        default:
+        {
+            claw_state = ClawState::kRelease;
+            break;
+        }
+        }
+    }
+
+    // 交接光电门触发
+    if ((now & kGateMask2) != 0U && (last & kGateMask2) == 0U)
+    {
+        switch (claw_state)
+        {
+        case ClawState::kGet:
+        {
+            motor_ref_deg = start_deg;
+            claw_state    = ClawState::kRelease;
+            break;
+        }
+        case ClawState::kRelease:
+        {
             break;
         }
         default:
@@ -170,6 +197,10 @@ extern "C" void Init(void* argument)
     join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
                                               HAL_TIM_PERIOD_ELAPSED_CB_ID,
                                               TIM_Callback_1kHz) == HAL_OK);
+    join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
+                                              HAL_TIM_PERIOD_ELAPSED_CB_ID,
+                                              TIM_Callback_1kHz) == HAL_OK);
+    join_claw::app_device_enableControl();
     join_claw::Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
     /* 初始化完成后退出线程 */
     ETH_Init();
