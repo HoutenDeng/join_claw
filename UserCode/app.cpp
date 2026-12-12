@@ -100,8 +100,6 @@ void PollPneumatic1kHz()
         {
         case ClawState::kGet:
         {
-            motor_ref_deg = motor_start_deg;
-            claw_state    = ClawState::kRelease;
             break;
         }
         case ClawState::kRelease:
