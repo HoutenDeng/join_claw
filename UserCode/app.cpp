@@ -15,6 +15,7 @@ volatile float motor_angle_deg = 0.0f;
 volatile float motor_start_deg = 0.0f;
 bool           claw_idle       = false;
 uint32_t       idle_ticks      = 0;
+uint32_t       release_wait    = 0;
 
 bsp::can::Can                            can_bus{ hfdcan1 };
 memory::StaticObject<GPMDMotor>          motor;
@@ -93,11 +94,15 @@ void update_1kHz()
     motor_angle_deg = motor->getAngle();
 
     // 只在"松开位 + 轨迹走完"这一刻锁存一次，之后不再用 2° 窗口反复判断
-    if (!claw_idle && claw_state == ClawState::kRelease && motor_trajectory->isFinished())
+    if (!claw_idle && claw_state == ClawState::kRelease)
     {
-        claw_idle  = true;
-        idle_ticks = 0;
-        motor_trajectory->stop(); // 冻结在当前位置，下一次 setTarget 会从实际起算
+        ++release_wait;
+        if (motor_trajectory->isFinished() || release_wait >= 1000) // 1 s 兜底
+        {
+            claw_idle  = true;
+            idle_ticks = 0;
+            motor_trajectory->stop();
+        }
     }
 
     if (claw_idle)
