@@ -101,6 +101,7 @@ void update_1kHz()
         {
             claw_idle  = true;
             idle_ticks = 0;
+            release_wait = 0;
             motor_trajectory->stop();
         }
     }
