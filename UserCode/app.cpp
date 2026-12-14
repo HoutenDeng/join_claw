@@ -13,7 +13,7 @@ namespace
 volatile float motor_ref_deg   = 100.0f;
 volatile float motor_angle_deg = 0.0f;
 volatile float motor_start_deg = 0.0f;
-bool           claw_motor_idle = false;
+bool           claw_idle       = false;
 uint32_t       idle_ticks      = 0;
 
 bsp::can::Can                            can_bus{ hfdcan1 };
@@ -84,30 +84,29 @@ void WaitAllConnected()
 void app_device_enableControl()
 {
     Check(motor_trajectory->enable());
-    Check(motor_trajectory->setTarget(motor_ref_deg));
+    motor->setReady(); // 复位点不保持，直接断输出
+    claw_idle = true;  // 锁存：等第一次夹紧再恢复
 }
 
 void update_1kHz()
 {
     motor_angle_deg = motor->getAngle();
 
-    // 松开位 + 轨迹已走完 → 断输出（不再顶着限位/弹簧）
-    const bool idle = (claw_state == ClawState::kRelease) && motor_trajectory->isFinished();
-
-    if (idle)
+    // 只在"松开位 + 轨迹走完"这一刻锁存一次，之后不再用 2° 窗口反复判断
+    if (!claw_idle && claw_state == ClawState::kRelease && motor_trajectory->isFinished())
     {
-        if (!claw_motor_idle)
-        {
-            claw_motor_idle = true;
-            idle_ticks      = 0;
-            motor_trajectory->stop(); // 对齐实际位置，下次 setTarget 从实际起算
-        }
+        claw_idle  = true;
+        idle_ticks = 0;
+        motor_trajectory->stop(); // 冻结在当前位置，下一次 setTarget 会从实际起算
+    }
+
+    if (claw_idle)
+    {
         if (idle_ticks == 0)
-            motor->setReady();              // 低频重发，防止单帧被电调请求缓存丢掉
-        idle_ticks = (idle_ticks + 1) % 20; // 20 ms
+            motor->setReady(); // 20 ms 心跳，防止单帧被电调请求缓存丢掉
+        idle_ticks = (idle_ticks + 1) % 20;
         return;
     }
-    claw_motor_idle = false;
 
     static unsigned tick = 0;
     ++tick;
@@ -147,6 +146,7 @@ void PollPneumatic1kHz()
         case ClawState::kRelease:
         {
             motor_ref_deg = motor_start_deg + kClawTarget;
+            claw_idle     = false; // 有新动作，恢复输出
             motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
             claw_state = ClawState::kGet;
             break;
@@ -167,6 +167,7 @@ void PollPneumatic1kHz()
         case ClawState::kGet:
         {
             motor_ref_deg = motor_start_deg;
+            claw_idle     = false; // 有新动作，恢复输出
             motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
             claw_state = ClawState::kRelease;
             break;
