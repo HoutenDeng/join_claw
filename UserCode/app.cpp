@@ -86,19 +86,8 @@ void app_device_enableControl()
 
 void update_1kHz()
 {
-    static unsigned tick = 0;
-    ++tick;
-    if (tick % 2 == 1)
-    {
-        motor_trajectory->errorUpdate(); // 奇数拍： 500 Hz
-    }
-    if (tick == 10)
-    {
-        motor_trajectory->profileUpdate(0.010f); // 第 10 拍： 100 Hz， 步长 10ms
-        tick = 0;
-    }
-    motor_trajectory->controllerUpdate(); // 每拍： 1 kHz
     motor_angle_deg = motor->getAngle();
+    motor->setInternalPosition(motor_ref_deg, 0.0f);
 }
 
 /**
@@ -122,7 +111,6 @@ void PollPneumatic1kHz()
         case ClawState::kRelease:
         {
             motor_ref_deg = motor_start_deg + kClawTarget;
-            motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
             claw_state = ClawState::kGet;
             break;
         }
@@ -142,7 +130,6 @@ void PollPneumatic1kHz()
         case ClawState::kGet:
         {
             motor_ref_deg = motor_start_deg;
-            motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
             claw_state = ClawState::kRelease;
             break;
         }
@@ -217,7 +204,6 @@ extern "C" void Init(void* argument)
     join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
                                               HAL_TIM_PERIOD_ELAPSED_CB_ID,
                                               TIM_Callback_1kHz) == HAL_OK);
-    join_claw::app_device_enableControl();
     join_claw::Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
     /* 初始化完成后退出线程 */
     ETH_Init();
