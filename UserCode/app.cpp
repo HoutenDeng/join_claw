@@ -121,7 +121,7 @@ void PollPneumatic1kHz()
         }
         case ClawState::kRelease:
         {
-            motor_ref_deg = motor_start_deg + 620.0f;
+            motor_ref_deg = motor_start_deg + kClawTarget;
             motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
             claw_state = ClawState::kGet;
             break;
@@ -162,7 +162,7 @@ void PollPneumatic1kHz()
 
 void ResetClaw()
 {
-    constexpr float    kStepDeg     = 10.0f; // 单步幅度：用它限速
+    constexpr float    kStepDeg     = 350.0f; // 单步幅度：用它限速
     constexpr uint32_t kSampleMs    = 60;    // 采样周期
     constexpr float    kStillEpsDeg = 0.5f;  // 变化小于此值视为“没动”
     constexpr uint32_t kStallMs     = 240;   // 连续多久没动算堵转
