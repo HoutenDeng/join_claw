@@ -37,14 +37,14 @@ void AppDeviceInit()
     INIT_OBJECT(motor_trajectory,
                 &*motor_controller,
                 {
-                        .max_spd  = 90.0f,  // deg/s
-                        .max_acc  = 180.0f, // deg/s²
-                        .max_jerk = 720.0f, // deg/s³
+                        .max_spd  = 12400.0f,    // deg/s
+                        .max_acc  = 496000.0f,   // deg/s²
+                        .max_jerk = 19840000.0f, // deg/s³
                 },
                 {
-                        .Kp             = 4.0f,
-                        .Kd             = 0.0f,
-                        .abs_output_max = 30.0f, // 位置补偿速度上限（deg/s）
+                        .Kp             = 40.0f,
+                        .Kd             = 10.0f,
+                        .abs_output_max = 400.0f, // 位置补偿速度上限（deg/s）
                 });
 
     // 初始化0号CAN_Filter，掩码模式配置接收哪些ID的报文
@@ -92,12 +92,15 @@ void update_1kHz()
     {
         motor_trajectory->errorUpdate(); // 奇数拍： 500 Hz
     }
-    if (tick == 10)
+    else if (tick == 10)
     {
         motor_trajectory->profileUpdate(0.010f); // 第 10 拍： 100 Hz， 步长 10ms
         tick = 0;
     }
-    motor_trajectory->controllerUpdate(); // 每拍： 1 kHz
+    else
+    {
+        motor_trajectory->controllerUpdate(); // 每拍： 1 kHz
+    }
     motor_angle_deg = motor->getAngle();
 }
 
@@ -163,9 +166,9 @@ void PollPneumatic1kHz()
 void ResetClaw()
 {
     constexpr float    kStepDeg     = 350.0f; // 单步幅度：用它限速
-    constexpr uint32_t kSampleMs    = 60;    // 采样周期
-    constexpr float    kStillEpsDeg = 0.5f;  // 变化小于此值视为“没动”
-    constexpr uint32_t kStallMs     = 240;   // 连续多久没动算堵转
+    constexpr uint32_t kSampleMs    = 60;     // 采样周期
+    constexpr float    kStillEpsDeg = 0.5f;   // 变化小于此值视为“没动”
+    constexpr uint32_t kStallMs     = 240;    // 连续多久没动算堵转
 
     float    last  = motor->getAngle();
     uint32_t still = 0;
@@ -211,9 +214,6 @@ extern "C" void Init(void* argument)
     join_claw::AppDeviceInit();
     join_claw::WaitAllConnected();
     join_claw::ResetClaw();
-    join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
-                                              HAL_TIM_PERIOD_ELAPSED_CB_ID,
-                                              TIM_Callback_1kHz) == HAL_OK);
     join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
                                               HAL_TIM_PERIOD_ELAPSED_CB_ID,
                                               TIM_Callback_1kHz) == HAL_OK);
