@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "cmsis_os2.h"
+#include <cstdlib>
 
 using GPMDMotor          = motors::GPMD;
 using MotorVelController = controllers::MotorVelController;
@@ -12,6 +13,8 @@ namespace
 volatile float motor_ref_deg   = 100.0f;
 volatile float motor_angle_deg = 0.0f;
 volatile float motor_start_deg = 0.0f;
+bool           claw_motor_idle = false;
+uint32_t       idle_ticks      = 0;
 
 bsp::can::Can                            can_bus{ hfdcan1 };
 memory::StaticObject<GPMDMotor>          motor;
@@ -86,22 +89,41 @@ void app_device_enableControl()
 
 void update_1kHz()
 {
+    motor_angle_deg = motor->getAngle();
+
+    // 松开位 + 轨迹已走完 → 断输出（不再顶着限位/弹簧）
+    const bool idle = (claw_state == ClawState::kRelease) && motor_trajectory->isFinished();
+
+    if (idle)
+    {
+        if (!claw_motor_idle)
+        {
+            claw_motor_idle = true;
+            idle_ticks      = 0;
+            motor_trajectory->stop(); // 对齐实际位置，下次 setTarget 从实际起算
+        }
+        if (idle_ticks == 0)
+            motor->setReady();              // 低频重发，防止单帧被电调请求缓存丢掉
+        idle_ticks = (idle_ticks + 1) % 20; // 20 ms
+        return;
+    }
+    claw_motor_idle = false;
+
     static unsigned tick = 0;
     ++tick;
     if (tick % 2 == 1)
     {
-        motor_trajectory->errorUpdate(); // 奇数拍： 500 Hz
+        motor_trajectory->errorUpdate();
     }
     else if (tick == 10)
     {
-        motor_trajectory->profileUpdate(0.010f); // 第 10 拍： 100 Hz， 步长 10ms
+        motor_trajectory->profileUpdate(0.010f);
         tick = 0;
     }
     else
     {
-        motor_trajectory->controllerUpdate(); // 每拍： 1 kHz
+        motor_trajectory->controllerUpdate();
     }
-    motor_angle_deg = motor->getAngle();
 }
 
 /**
@@ -191,7 +213,7 @@ void ResetClaw()
 
     motor_start_deg = motor->getAngle();
     motor_ref_deg   = motor_start_deg;
-    motor->setInternalPosition(motor_ref_deg, 0.0f);
+    motor->setReady();
 }
 
 } // namespace join_claw
