@@ -78,10 +78,27 @@ void WaitAllConnected()
     }
 }
 
+void app_device_enableControl()
+{
+    Check(motor_trajectory->enable());
+    Check(motor_trajectory->setTarget(motor_ref_deg));
+}
+
 void update_1kHz()
 {
+    static unsigned tick = 0;
+    ++tick;
+    if (tick % 2 == 1)
+    {
+        motor_trajectory->errorUpdate(); // 奇数拍： 500 Hz
+    }
+    if (tick == 10)
+    {
+        motor_trajectory->profileUpdate(0.010f); // 第 10 拍： 100 Hz， 步长 10ms
+        tick = 0;
+    }
+    motor_trajectory->controllerUpdate(); // 每拍： 1 kHz
     motor_angle_deg = motor->getAngle();
-    motor->setInternalPosition(motor_ref_deg, 0.0f);
 }
 
 /**
@@ -105,7 +122,8 @@ void PollPneumatic1kHz()
         case ClawState::kRelease:
         {
             motor_ref_deg = motor_start_deg + 620.0f;
-            claw_state    = ClawState::kGet;
+            motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
+            claw_state = ClawState::kGet;
             break;
         }
         default:
@@ -124,7 +142,8 @@ void PollPneumatic1kHz()
         case ClawState::kGet:
         {
             motor_ref_deg = motor_start_deg;
-            claw_state    = ClawState::kRelease;
+            motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
+            claw_state = ClawState::kRelease;
             break;
         }
         case ClawState::kRelease:
@@ -166,7 +185,7 @@ void ResetClaw()
         if (still >= kStallMs) // 顶到限位
             break;
     }
-    
+
     motor_start_deg = motor->getAngle();
     motor_ref_deg   = motor_start_deg;
     motor->setInternalPosition(motor_ref_deg, 0.0f);

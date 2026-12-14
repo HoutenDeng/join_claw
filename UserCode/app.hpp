@@ -43,6 +43,8 @@ void update_1kHz();
 
 void PollPneumatic1kHz();
 
+void app_device_enableControl();
+
 inline void Check(bool success)
 {
     if (!success)
