@@ -147,6 +147,10 @@ void PollPneumatic1kHz()
         {
         case ClawState::kGet:
         {
+            motor_ref_deg = motor_start_deg;
+            claw_idle     = false; // 有新动作，恢复输出
+            motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
+            claw_state = ClawState::kRelease;
             break;
         }
         case ClawState::kRelease:
