@@ -14,8 +14,13 @@ volatile float motor_ref_deg   = 100.0f;
 volatile float motor_angle_deg = 0.0f;
 volatile float motor_start_deg = 0.0f;
 bool           claw_idle       = false;
+bool           claw_hold       = false;
 uint32_t       idle_ticks      = 0;
+uint32_t       hold_ticks      = 0;
+uint32_t       clamp_wait      = 0;
+uint32_t       clamp_still     = 0;
 uint32_t       release_wait    = 0;
+float          claw_hold_deg   = 0.0f;
 
 bsp::can::Can                            can_bus{ hfdcan1 };
 memory::StaticObject<GPMDMotor>          motor;
@@ -86,7 +91,12 @@ void app_device_enableControl()
 {
     Check(motor_trajectory->enable());
     motor->setReady(); // 复位点不保持，直接断输出
-    claw_idle = true;  // 锁存：等第一次夹紧再恢复
+    claw_idle   = true;  // 锁存：等第一次夹紧再恢复
+    claw_hold   = false;
+    idle_ticks  = 0;
+    hold_ticks  = 0;
+    clamp_wait  = 0;
+    clamp_still = 0;
 }
 
 void update_1kHz()
@@ -111,6 +121,41 @@ void update_1kHz()
         if (idle_ticks == 0)
             motor->setReady(); // 20 ms 心跳，防止单帧被电调请求缓存丢掉
         idle_ticks = (idle_ticks + 1) % 20;
+        return;
+    }
+
+    // 夹紧阶段：检测"夹到方块"（堵转）或轨迹正常到位，然后切到位置环保持。
+    if (claw_state == ClawState::kGet && !claw_hold)
+    {
+        ++clamp_wait;
+
+        const float err_deg = motor_ref_deg - motor_angle_deg;
+        const bool  stalled = std::fabs(motor->getVelocity()) < kClawStallRpm;
+        if (err_deg > kClawStallErrDeg && stalled)
+            ++clamp_still;
+        else
+            clamp_still = 0;
+
+        if (motor_trajectory->isFinished() || clamp_still >= kClawStillMs ||
+            clamp_wait >= kClawTimeoutMs)
+        {
+            // 先把轨迹内部参考同步到实际位置，这样松开时会从实际位置重新规划。
+            motor_trajectory->stop();
+            // 在接触位置基础上多压一点来维持夹持力，但不超过原夹紧目标。
+            claw_hold_deg = std::fmin(motor_angle_deg + kClawHoldPreloadDeg, motor_ref_deg);
+            claw_hold     = true;
+            hold_ticks    = 0;
+            clamp_wait    = 0;
+            clamp_still   = 0;
+        }
+    }
+
+    // 夹紧后保持：只发电调位置环指令，不再运行轨迹规划，避免速度帧把位置帧覆盖。
+    if (claw_hold)
+    {
+        if (hold_ticks == 0)
+            motor->setInternalPosition(claw_hold_deg, 0.0f); // 20 ms 重发，防止单帧被电调丢弃
+        hold_ticks = (hold_ticks + 1) % 20;
         return;
     }
 
@@ -153,6 +198,11 @@ void PollPneumatic1kHz()
         {
             motor_ref_deg = motor_start_deg + kClawTarget;
             claw_idle     = false; // 有新动作，恢复输出
+            claw_hold     = false;
+            release_wait  = 0;
+            clamp_wait    = 0;
+            clamp_still   = 0;
+            hold_ticks    = 0;
             motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
             claw_state = ClawState::kGet;
             break;
@@ -174,6 +224,10 @@ void PollPneumatic1kHz()
         {
             motor_ref_deg = motor_start_deg;
             claw_idle     = false; // 有新动作，恢复输出
+            claw_hold     = false; // 若正在位置保持，松开时先退出保持
+            clamp_wait    = 0;
+            clamp_still   = 0;
+            hold_ticks    = 0;
             motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
             claw_state = ClawState::kRelease;
             break;

@@ -28,6 +28,13 @@ inline constexpr uint8_t  kGateMask1 = 1U << 0U; // 用来夹块
 inline constexpr uint8_t  kGateMask2 = 1U << 1U; // 用来和br交接
 inline constexpr float kClawTarget = 680.0f;
 
+// 夹紧到位后的位置保持参数
+inline constexpr float    kClawHoldPreloadDeg = 3.0f; // 接触后再压入的角度，用于维持夹持力
+inline constexpr float    kClawStallErrDeg    = 5.0f; // 距目标还差这么多且不动，认为夹到方块
+inline constexpr float    kClawStallRpm       = 2.0f; // 低于此速度认为电机静止
+inline constexpr uint32_t kClawStillMs        = 150;  // 连续静止多久判定堵转
+inline constexpr uint32_t kClawTimeoutMs      = 1000; // 夹紧超时兜底
+
 void AppDeviceInit();
 
 enum class ClawState
