@@ -281,7 +281,7 @@ void PollPneumatic1kHz()
 
 void ResetClaw()
 {
-    constexpr float    kStepDeg     = 350.0f; // 单步幅度：用它限速
+    constexpr float    kStepDeg     = 175.0f; // 每次相对当前角度的回退目标，单位为度
     constexpr uint32_t kSampleMs    = 60;     // 采样周期
     constexpr float    kStillEpsDeg = 0.5f;   // 变化小于此值视为“没动”
     constexpr uint32_t kStallMs     = 240;    // 连续多久没动算堵转
