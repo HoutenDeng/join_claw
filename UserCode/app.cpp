@@ -32,76 +32,11 @@ bsp::can::Can                            pneumatic_bus{ hfdcan2 };   // 新增
 DriverBoard                              pneumatic{ pneumatic_bus }; // 新增，默认 Immediate 模式
 ClawState                                claw_state = ClawState::kRelease;
 
-// 仅供启动复位使用。TIM5 在复位成功后才启动，不能依赖它给看门狗计时。
-enum class ResetStatus
-{
-    kWaiting, kConnected, kSeeking, kHomed, kNoFeedback, kBadFeedback,
-    kWrongMode, kTravelLimit = 8, kTimeout, kStopUnconfirmed // 保留原有故障编号，7 不再使用
-};
-volatile ResetStatus reset_status = ResetStatus::kWaiting;
-volatile bool reset_ready_confirmed = false;
-volatile uint32_t reset_rx_count = 0;
-volatile GPMDMotor::Mode reset_rx_mode = GPMDMotor::Mode::Fault;
-
-// 在 GPMD::decode 之后注册。只统计与解码器匹配的帧，不能把旧角度当作静止。
-void TrackResetFrame(const bsp::can::FrameView& frame) noexcept
-{
-    if (reset_status == ResetStatus::kHomed)
-        return;
-    const auto& h = frame.header;
-    if (h.id != kGpmdId || h.id_type != bsp::can::IdType::Standard ||
-        h.format != bsp::can::FrameFormat::Fd || h.type != bsp::can::FrameType::Data ||
-        frame.data.size() != 16)
-        return;
-    reset_rx_mode = static_cast<GPMDMotor::Mode>(frame.data[0]);
-    reset_rx_count = reset_rx_count + 1U;
-}
-
-struct ResetSample
-{
-    uint32_t count;
-    GPMDMotor::Mode mode;
-    float angle, rpm, current;
-
-    bool valid() const
-    {
-        return std::isfinite(angle) && std::isfinite(rpm) && std::isfinite(current);
-    }
-};
-
-ResetSample ReadResetSample()
-{
-    // 防止 CAN 中断在读取同一帧的不同字段之间更新数据。
-    const auto mask = __get_PRIMASK();
-    __disable_irq();
-    const ResetSample sample{reset_rx_count, reset_rx_mode, motor->getAngle(),
-                             motor->getVelocity(), motor->getCurrent()};
-    __set_PRIMASK(mask);
-    return sample;
-}
-
-// 这个工程的 RTOS 节拍为 1 kHz。setReady() 没有发送结果，必须等电调回报。
-bool RequestReady(uint32_t timeout_ms)
-{
-    const uint32_t start = osKernelGetTickCount();
-    const uint32_t before = reset_rx_count;
-    do
-    {
-        motor->setReady();
-        osDelay(5);
-        const auto sample = ReadResetSample();
-        if (sample.count != before && sample.mode == GPMDMotor::Mode::Ready && sample.valid())
-            return true;
-    } while (osKernelGetTickCount() - start < timeout_ms);
-    return false;
-}
-
 } // namespace
 
 void AppDeviceInit()
 {
     INIT_OBJECT(motor, { .can = can_bus, .id = kGpmdId });
-    Check(can_bus.register_callback(&TrackResetFrame) == bsp::can::Status::Ok);
 
     INIT_OBJECT(motor_controller,
                 motor,
@@ -147,7 +82,11 @@ void PneumaticInit()
 
 void WaitAllConnected()
 {
-    reset_status = RequestReady(2000) ? ResetStatus::kConnected : ResetStatus::kNoFeedback;
+    while (!motor->isConnected())
+    {
+        motor->setReady();
+        osDelay(1);
+    }
 }
 
 void app_device_enableControl()
@@ -340,115 +279,35 @@ void PollPneumatic1kHz()
     last = now;
 }
 
-namespace
-{
-ResetStatus SeekOpenStop(float& zero)
-{
-    // 仅限制位置指令的变化率和跟随误差。GPMD 忽略 maxv，不能据此保证实际限速或限流。
-    constexpr uint32_t kPeriodMs = 5;
-    constexpr float kStepDeg = 1.5f; // 位置给定最多 300°/s，约 50 rpm
-    constexpr float kLeadDeg = 6.0f; // 复位跟随误差上限，独立于夹取预压
-    constexpr float kTravelDeg = 692.0f; // 现有 680° 行程 + 12° 余量，不随夹取目标放大
-    constexpr uint32_t kTimeoutMs = 4000;
-    constexpr uint32_t kFeedbackMs = 30;
-    constexpr float kStillBandDeg = 0.5f;
-    constexpr uint32_t kStillMs = 240;
-
-    auto sample = ReadResetSample();
-    if (!sample.valid() || sample.mode != GPMDMotor::Mode::Ready)
-        return ResetStatus::kBadFeedback;
-
-    const float origin = sample.angle;
-    const uint32_t start = osKernelGetTickCount();
-    uint32_t received = start;
-    float ref = origin;
-    float furthest_open = origin;
-    uint32_t still_since = start;
-    float low = origin, high = origin;
-    bool tracking_stop = false;
-    bool position_ack = false;
-    motor_angle_deg = origin;
-    while (osKernelGetTickCount() - start < kTimeoutMs)
-    {
-        ref = std::fmax(ref - kStepDeg, sample.angle - kLeadDeg);
-        if (origin - ref >= kTravelDeg)
-            return ResetStatus::kTravelLimit;
-        motor_ref_deg = ref;
-        const auto previous_count = sample.count;
-        const float previous_angle = sample.angle;
-        do
-        {
-            // 没有新反馈时只重发同一个有界目标，不继续推进。
-            motor->setInternalPosition(ref, 0.0f);
-            osDelay(kPeriodMs);
-            sample = ReadResetSample();
-            if (osKernelGetTickCount() - start >= kTimeoutMs)
-                return ResetStatus::kTimeout;
-            if (osKernelGetTickCount() - received >= kFeedbackMs)
-                return ResetStatus::kNoFeedback;
-        } while (sample.count == previous_count);
-
-        const uint32_t now = osKernelGetTickCount();
-        if (!sample.valid())
-            return ResetStatus::kBadFeedback;
-        motor_angle_deg = sample.angle;
-        furthest_open = std::fmin(furthest_open, sample.angle);
-        if (origin - sample.angle >= kTravelDeg || sample.angle - furthest_open > kLeadDeg)
-            return ResetStatus::kTravelLimit;
-        // 拒绝单帧跨越大段行程的角度跳变。复位不再按电调瞬时转速退出。
-        if (std::fabs(sample.angle - previous_angle) > 2 * kLeadDeg)
-            return ResetStatus::kBadFeedback;
-        received = now;
-        if (sample.mode != GPMDMotor::Mode::PositionControl)
-        {
-            // 首次切换模式允许短暂收到上一条 Ready 的应答。
-            if (sample.mode != GPMDMotor::Mode::Ready || position_ack || now - start >= kFeedbackMs)
-                return ResetStatus::kWrongMode;
-            ref = origin;
-            continue;
-        }
-        position_ack = true;
-
-        // 必须确实顶住目标，且整个静止窗口的角度跨度足够小，防止慢速爬行被当成零点。
-        if (sample.angle - ref < kLeadDeg - kStillBandDeg)
-        {
-            tracking_stop = false;
-            continue;
-        }
-        low = std::fmin(low, sample.angle);
-        high = std::fmax(high, sample.angle);
-        if (!tracking_stop || high - low >= kStillBandDeg)
-        {
-            low = high = sample.angle;
-            still_since = now;
-            tracking_stop = true;
-        }
-        if (now - still_since >= kStillMs)
-        {
-            zero = sample.angle;
-            return ResetStatus::kHomed;
-        }
-    }
-    return ResetStatus::kTimeout;
-}
-} // namespace
-
 void ResetClaw()
 {
-    if (reset_status != ResetStatus::kConnected)
-        return;
-    reset_status = ResetStatus::kSeeking;
-    float zero = 0;
-    ResetStatus result = SeekOpenStop(zero);
-    reset_ready_confirmed = RequestReady(100);
-    if (result == ResetStatus::kHomed && !reset_ready_confirmed)
-        result = ResetStatus::kStopUnconfirmed;
-    if (result == ResetStatus::kHomed)
+    constexpr float    kStepDeg     = 350.0f; // 单步幅度：用它限速
+    constexpr uint32_t kSampleMs    = 60;     // 采样周期
+    constexpr float    kStillEpsDeg = 0.5f;   // 变化小于此值视为“没动”
+    constexpr uint32_t kStallMs     = 240;    // 连续多久没动算堵转
+
+    float    last  = motor->getAngle();
+    uint32_t still = 0;
+
+    for (;;)
     {
-        motor_start_deg = zero;
-        motor_ref_deg = zero;
+        motor_angle_deg = motor->getAngle();
+        motor_ref_deg   = motor_angle_deg - kStepDeg;
+        motor->setInternalPosition(motor_ref_deg, 0.0f);
+
+        osDelay(kSampleMs);
+
+        const float now = motor->getAngle();
+        still           = (std::abs(now - last) < kStillEpsDeg) ? still + kSampleMs : 0;
+        last            = now;
+
+        if (still >= kStallMs) // 顶到限位
+            break;
     }
-    reset_status = result;
+
+    motor_start_deg = motor->getAngle();
+    motor_ref_deg   = motor_start_deg;
+    motor->setReady();
 }
 
 } // namespace join_claw
@@ -471,15 +330,12 @@ extern "C" void Init(void* argument)
     join_claw::AppDeviceInit();
     join_claw::WaitAllConnected();
     join_claw::ResetClaw();
-    if (join_claw::reset_status == join_claw::ResetStatus::kHomed)
-    {
-        join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
-                                                  HAL_TIM_PERIOD_ELAPSED_CB_ID,
-                                                  TIM_Callback_1kHz) == HAL_OK);
-        join_claw::app_device_enableControl();
-        join_claw::Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
-    }
-    // 只有夹爪控制依赖复位零点，以太网独立启动。
+    join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
+                                              HAL_TIM_PERIOD_ELAPSED_CB_ID,
+                                              TIM_Callback_1kHz) == HAL_OK);
+    join_claw::app_device_enableControl();
+    join_claw::Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
+    /* 初始化完成后退出线程 */
     ETH_Init();
     osThreadExit();
 }
