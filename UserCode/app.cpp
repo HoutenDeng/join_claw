@@ -36,7 +36,7 @@ ClawState                                claw_state = ClawState::kRelease;
 enum class ResetStatus
 {
     kWaiting, kConnected, kSeeking, kHomed, kNoFeedback, kBadFeedback,
-    kWrongMode, kOverspeed, kTravelLimit, kTimeout, kStopUnconfirmed
+    kWrongMode, kTravelLimit = 8, kTimeout, kStopUnconfirmed // 保留原有故障编号，7 不再使用
 };
 volatile ResetStatus reset_status = ResetStatus::kWaiting;
 volatile bool reset_ready_confirmed = false;
@@ -349,7 +349,6 @@ ResetStatus SeekOpenStop(float& zero)
     constexpr float kStepDeg = 1.5f; // 位置给定最多 300°/s，约 50 rpm
     constexpr float kLeadDeg = 6.0f; // 复位跟随误差上限，独立于夹取预压
     constexpr float kTravelDeg = 692.0f; // 现有 680° 行程 + 12° 余量，不随夹取目标放大
-    constexpr float kMaxRpm = 150.0f;
     constexpr uint32_t kTimeoutMs = 4000;
     constexpr uint32_t kFeedbackMs = 30;
     constexpr float kStillBandDeg = 0.5f;
@@ -358,8 +357,6 @@ ResetStatus SeekOpenStop(float& zero)
     auto sample = ReadResetSample();
     if (!sample.valid() || sample.mode != GPMDMotor::Mode::Ready)
         return ResetStatus::kBadFeedback;
-    if (std::fabs(sample.rpm) >= kClawStallRpm)
-        return ResetStatus::kOverspeed;
 
     const float origin = sample.angle;
     const uint32_t start = osKernelGetTickCount();
@@ -398,11 +395,8 @@ ResetStatus SeekOpenStop(float& zero)
         furthest_open = std::fmin(furthest_open, sample.angle);
         if (origin - sample.angle >= kTravelDeg || sample.angle - furthest_open > kLeadDeg)
             return ResetStatus::kTravelLimit;
-        if (std::fabs(sample.rpm) > kMaxRpm)
-            return ResetStatus::kOverspeed;
-        // 反馈跳变也必须停机，即使速度字段仍显示低速。rpm × 0.006 = °/ms。
-        const float max_delta = kMaxRpm * 0.006f * (now - received) + kLeadDeg;
-        if (std::fabs(sample.angle - previous_angle) > max_delta)
+        // 拒绝单帧跨越大段行程的角度跳变。复位不再按电调瞬时转速退出。
+        if (std::fabs(sample.angle - previous_angle) > 2 * kLeadDeg)
             return ResetStatus::kBadFeedback;
         received = now;
         if (sample.mode != GPMDMotor::Mode::PositionControl)
@@ -416,8 +410,7 @@ ResetStatus SeekOpenStop(float& zero)
         position_ack = true;
 
         // 必须确实顶住目标，且整个静止窗口的角度跨度足够小，防止慢速爬行被当成零点。
-        if (sample.angle - ref < kLeadDeg - kStillBandDeg ||
-            std::fabs(sample.rpm) >= kClawStallRpm)
+        if (sample.angle - ref < kLeadDeg - kStillBandDeg)
         {
             tracking_stop = false;
             continue;
@@ -478,18 +471,15 @@ extern "C" void Init(void* argument)
     join_claw::AppDeviceInit();
     join_claw::WaitAllConnected();
     join_claw::ResetClaw();
-    if (join_claw::reset_status != join_claw::ResetStatus::kHomed)
+    if (join_claw::reset_status == join_claw::ResetStatus::kHomed)
     {
-        // 故障锁存，不再尝试运动，不启用 TIM5 或响应光电门。
-        osThreadExit();
-        return;
+        join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
+                                                  HAL_TIM_PERIOD_ELAPSED_CB_ID,
+                                                  TIM_Callback_1kHz) == HAL_OK);
+        join_claw::app_device_enableControl();
+        join_claw::Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
     }
-    join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
-                                              HAL_TIM_PERIOD_ELAPSED_CB_ID,
-                                              TIM_Callback_1kHz) == HAL_OK);
-    join_claw::app_device_enableControl();
-    join_claw::Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
-    /* 初始化完成后退出线程 */
+    // 只有夹爪控制依赖复位零点，以太网独立启动。
     ETH_Init();
     osThreadExit();
 }
