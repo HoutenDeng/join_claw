@@ -10,11 +10,13 @@ namespace join_claw
 {
 namespace
 {
+enum class HoldMode { kNone, kPosition, kCurrent, kReady };
+
 volatile float motor_ref_deg   = 100.0f;
 volatile float motor_angle_deg = 0.0f;
 volatile float motor_start_deg = 0.0f;
 bool           claw_idle       = false;
-bool           claw_hold       = false;
+HoldMode       claw_hold       = HoldMode::kNone;
 uint32_t       idle_ticks      = 0;
 uint32_t       hold_ticks      = 0;
 uint32_t       clamp_wait      = 0;
@@ -92,7 +94,7 @@ void app_device_enableControl()
     Check(motor_trajectory->enable());
     motor->setReady(); // 复位点不保持，直接断输出
     claw_idle   = true;  // 锁存：等第一次夹紧再恢复
-    claw_hold   = false;
+    claw_hold   = HoldMode::kNone;
     idle_ticks  = 0;
     hold_ticks  = 0;
     clamp_wait  = 0;
@@ -124,8 +126,8 @@ void update_1kHz()
         return;
     }
 
-    // 夹紧阶段：检测"夹到方块"（堵转）或轨迹正常到位，然后切到位置环保持。
-    if (claw_state == ClawState::kGet && !claw_hold)
+    // 只在持续堵转时允许电流保持，到位和超时仍用原来的位置保持。
+    if (claw_state == ClawState::kGet && claw_hold == HoldMode::kNone)
     {
         ++clamp_wait;
 
@@ -136,25 +138,54 @@ void update_1kHz()
         else
             clamp_still = 0;
 
-        if (motor_trajectory->isFinished() || clamp_still >= kClawStillMs ||
-            clamp_wait >= kClawTimeoutMs)
+        const bool finished = motor_trajectory->isFinished();
+        const bool timeout  = clamp_wait >= kClawTimeoutMs;
+        const bool contact  = clamp_still >= kClawStillMs;
+        if (finished || contact || timeout)
         {
             // 先把轨迹内部参考同步到实际位置，这样松开时会从实际位置重新规划。
             motor_trajectory->stop();
-            // 在接触位置基础上多压一点来维持夹持力，但不超过原夹紧目标。
             claw_hold_deg = std::fmin(motor_angle_deg + kClawHoldPreloadDeg, motor_ref_deg);
-            claw_hold     = true;
+            // 未离开松开原点就堵转时，也不施加持续电流。
+            const bool use_current = kClawHoldCurrentA != 0.0f && contact && !finished &&
+                                     !timeout && motor_angle_deg > motor_start_deg;
+            claw_hold     = use_current ? HoldMode::kCurrent : HoldMode::kPosition;
             hold_ticks    = 0;
             clamp_wait    = 0;
             clamp_still   = 0;
         }
     }
 
-    // 夹紧后保持：只发电调位置环指令，不再运行轨迹规划，避免速度帧把位置帧覆盖。
-    if (claw_hold)
+    // 每毫秒检查电流保持，退出时立即换帧，本轮不自动重新加电流。
+    if (claw_hold == HoldMode::kCurrent)
+    {
+        const float rpm = motor->getVelocity();
+        if (!motor->isConnected() || !std::isfinite(motor_angle_deg) ||
+            !std::isfinite(rpm) || !std::isfinite(motor->getCurrent()))
+        {
+            claw_hold  = HoldMode::kReady;
+            hold_ticks = 0;
+        }
+        else if (motor_angle_deg >= claw_hold_deg || std::fabs(rpm) >= kClawStallRpm)
+        {
+            // 夹块移开或电机重新转动时，恢复原位置目标，避免持续加速。
+            claw_hold  = HoldMode::kPosition;
+            hold_ticks = 0;
+        }
+    }
+
+    // 切换时立即发指令，此后每 20 ms 重发。保持期间不再发轨迹速度帧。
+    if (claw_hold != HoldMode::kNone)
     {
         if (hold_ticks == 0)
-            motor->setInternalPosition(claw_hold_deg, 0.0f); // 20 ms 重发，防止单帧被电调丢弃
+        {
+            if (claw_hold == HoldMode::kCurrent)
+                motor->setCurrent(kClawHoldCurrentA);
+            else if (claw_hold == HoldMode::kPosition)
+                motor->setInternalPosition(claw_hold_deg, 0.0f);
+            else
+                motor->setReady();
+        }
         hold_ticks = (hold_ticks + 1) % 20;
         return;
     }
@@ -198,7 +229,7 @@ void PollPneumatic1kHz()
         {
             motor_ref_deg = motor_start_deg + kClawTarget;
             claw_idle     = false; // 有新动作，恢复输出
-            claw_hold     = false;
+            claw_hold     = HoldMode::kNone;
             release_wait  = 0;
             clamp_wait    = 0;
             clamp_still   = 0;
@@ -222,9 +253,11 @@ void PollPneumatic1kHz()
         {
         case ClawState::kGet:
         {
+            if (claw_hold == HoldMode::kCurrent)
+                motor->setCurrent(0.0f); // 立即撤销保持电流，下一周期由松开轨迹接管
             motor_ref_deg = motor_start_deg;
             claw_idle     = false; // 有新动作，恢复输出
-            claw_hold     = false; // 若正在位置保持，松开时先退出保持
+            claw_hold     = HoldMode::kNone;
             clamp_wait    = 0;
             clamp_still   = 0;
             hold_ticks    = 0;
