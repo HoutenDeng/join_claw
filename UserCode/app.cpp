@@ -128,22 +128,10 @@ void update_1kHz()
         return;
     }
 
-    // 光电门触发闭合时 clamp_wait 清零，闭合和位置保持共用同一个 1 kHz 计时。
-    if (claw_state == ClawState::kGet && ++clamp_wait >= kAutoReleaseMs)
-    {
-        motor_ref_deg = motor_start_deg;
-        claw_hold     = false;
-        hold_ticks    = 0;
-        clamp_wait    = 0;
-        release_wait  = 0;
-        motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
-        claw_state = ClawState::kRelease;
-        close_block_ms = kCloseBlockMs; // 从发出张开指令时开始倒计时。
-    }
-
     // 夹紧阶段：检测"夹到方块"（堵转）或轨迹正常到位，然后切到位置环保持。
     if (claw_state == ClawState::kGet && !claw_hold)
     {
+        ++clamp_wait;
         const float err_deg = motor_ref_deg - motor_angle_deg;
         const bool  stalled = std::fabs(motor->getVelocity()) < kClawStallRpm;
         if (err_deg > kClawStallErrDeg && stalled)
@@ -160,6 +148,7 @@ void update_1kHz()
             claw_hold_deg = std::fmin(motor_angle_deg + kClawHoldPreloadDeg, motor_ref_deg);
             claw_hold     = true;
             hold_ticks    = 0;
+            clamp_wait    = 0;
             clamp_still   = 0;
         }
     }
@@ -190,26 +179,39 @@ void update_1kHz()
     }
 }
 
-// 始终记录光电门 8 的电平，防重夹期间的触发不补执行，持续遮挡也不会再次夹取。
+// 两路光电门只响应上升沿。即使在保护期内也更新 last，避免持续遮挡时补触发。
 void PollPneumatic1kHz()
 {
     static uint8_t last = 0U;
-    const uint8_t  now  = pneumatic.getInputs();
-    const bool close_edge = (now & kGateMask1) != 0U && (last & kGateMask1) == 0U;
+    const uint8_t now = pneumatic.getInputs();
+    const uint8_t rising = now & ~last;
     last = now;
 
-    if (!close_edge || !claw_idle || close_block_ms != 0U)
+    // 同时触发时优先张开。8 号仍被方块遮挡也不影响 7 号触发。
+    const bool release = (rising & kGateMask2) != 0U;
+    if (release)
+    {
+        close_block_ms = kCloseBlockMs;
+        if (claw_state != ClawState::kGet)
+            return;
+    }
+    else if ((rising & kGateMask1) == 0U || !claw_idle || close_block_ms != 0U)
+    {
+        return;
+    }
+
+    const float target = release ? motor_start_deg : motor_start_deg + kClawTarget;
+    if (!motor_trajectory->setTarget(target, trajectory::LinkMode::PreviousCurve))
         return;
 
-    motor_ref_deg = motor_start_deg + kClawTarget;
+    motor_ref_deg = target;
     claw_idle     = false;
     claw_hold     = false;
     release_wait  = 0;
     clamp_wait    = 0;
     clamp_still   = 0;
     hold_ticks    = 0;
-    motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
-    claw_state = ClawState::kGet;
+    claw_state    = release ? ClawState::kRelease : ClawState::kGet;
 }
 
 void ResetClaw()
