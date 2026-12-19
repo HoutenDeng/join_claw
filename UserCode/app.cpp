@@ -128,10 +128,25 @@ void update_1kHz()
         return;
     }
 
+    // 闭合和保持共用 1 kHz 计时，光电门变化不重置计时。
+    if (claw_state == ClawState::kGet && ++clamp_wait >= kAutoReleaseMs)
+    {
+        // 张开轨迹设置成功后才退出保持，失败时下个周期重试。
+        if (motor_trajectory->setTarget(motor_start_deg, trajectory::LinkMode::PreviousCurve))
+        {
+            motor_ref_deg  = motor_start_deg;
+            claw_state     = ClawState::kRelease;
+            claw_hold      = false;
+            hold_ticks     = 0;
+            clamp_wait     = 0;
+            release_wait   = 0;
+            close_block_ms = kCloseBlockMs;
+        }
+    }
+
     // 夹紧阶段：检测"夹到方块"（堵转）或轨迹正常到位，然后切到位置环保持。
     if (claw_state == ClawState::kGet && !claw_hold)
     {
-        ++clamp_wait;
         const float err_deg = motor_ref_deg - motor_angle_deg;
         const bool  stalled = std::fabs(motor->getVelocity()) < kClawStallRpm;
         if (err_deg > kClawStallErrDeg && stalled)
@@ -148,7 +163,6 @@ void update_1kHz()
             claw_hold_deg = std::fmin(motor_angle_deg + kClawHoldPreloadDeg, motor_ref_deg);
             claw_hold     = true;
             hold_ticks    = 0;
-            clamp_wait    = 0;
             clamp_still   = 0;
         }
     }
@@ -179,28 +193,18 @@ void update_1kHz()
     }
 }
 
-// 两路光电门只响应上升沿。即使在保护期内也更新 last，避免持续遮挡时补触发。
+// 光电门 8 仅在上升沿触发闭合。保护期内仍记录电平，持续遮挡不补触发。
 void PollPneumatic1kHz()
 {
-    static uint8_t last = 0U;
-    const uint8_t now = pneumatic.getInputs();
-    const uint8_t rising = now & ~last;
+    static bool last = false;
+    const bool now = (pneumatic.getInputs() & kGateMask1) != 0U;
+    const bool close_edge = now && !last;
     last = now;
 
-    // 同时触发时优先张开。8 号仍被方块遮挡也不影响 7 号触发。
-    const bool release = (rising & kGateMask2) != 0U;
-    if (release)
-    {
-        close_block_ms = kCloseBlockMs;
-        if (claw_state != ClawState::kGet)
-            return;
-    }
-    else if ((rising & kGateMask1) == 0U || !claw_idle || close_block_ms != 0U)
-    {
+    if (!close_edge || !claw_idle || close_block_ms != 0U)
         return;
-    }
 
-    const float target = release ? motor_start_deg : motor_start_deg + kClawTarget;
+    const float target = motor_start_deg + kClawTarget;
     if (!motor_trajectory->setTarget(target, trajectory::LinkMode::PreviousCurve))
         return;
 
@@ -211,7 +215,7 @@ void PollPneumatic1kHz()
     clamp_wait    = 0;
     clamp_still   = 0;
     hold_ticks    = 0;
-    claw_state    = release ? ClawState::kRelease : ClawState::kGet;
+    claw_state    = ClawState::kGet;
 }
 
 void ResetClaw()

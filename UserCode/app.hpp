@@ -25,7 +25,6 @@ namespace join_claw
 
 inline constexpr uint16_t kGpmdId    = 7;
 inline constexpr uint8_t  kGateMask1 = 1U << 7U; // 光电门 8 上升沿闭合
-inline constexpr uint8_t  kGateMask2 = 1U << 6U; // 光电门 7 上升沿张开
 inline constexpr float kClawTarget = 680.0f;
 
 inline constexpr float    kClawHoldPreloadDeg = 30.0f; // 夹紧时额外预压，不超过闭合目标
@@ -34,8 +33,9 @@ inline constexpr float    kClawStallRpm       = 2.0f; // 低于此速度认为�
 inline constexpr uint32_t kClawStillMs        = 150;  // 连续静止多久判定堵转
 inline constexpr uint32_t kClawTimeoutMs      = 1000; // 夹紧超时兜底
 
-// 从光电门 7 每次触发起禁止闭合 1 秒，期满后需光电门 8 再次触发。
-inline constexpr uint32_t kCloseBlockMs = 1000U;
+// 夹取时序，单位为毫秒（1000 ms = 1 秒）。
+inline constexpr uint32_t kAutoReleaseMs = 5000U; // 从开始闭合计时，满 5 秒开始张开。
+inline constexpr uint32_t kCloseBlockMs  = 1000U; // 从开始张开计时，1 秒内忽略闭合触发。
 
 void AppDeviceInit();
 
