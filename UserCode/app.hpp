@@ -33,8 +33,9 @@ inline constexpr float    kClawStallRpm       = 2.0f; // 低于此速度认为�
 inline constexpr uint32_t kClawStillMs        = 150;  // 连续静止多久判定堵转
 inline constexpr uint32_t kClawTimeoutMs      = 1000; // 夹紧超时兜底
 
-inline constexpr uint32_t kAutoReleaseMs = 6000U;  // 从开始闭合算起，6 秒后自动松开
-inline constexpr uint32_t kCloseBlockMs   = 1000U;  // 松开结束后 1 秒内不重新夹取
+// 夹取时序，单位为毫秒（1000 ms = 1 秒）。
+inline constexpr uint32_t kAutoReleaseMs = 6000U; // 从开始闭合计时，满 6 秒开始张开，包含闭合用时。
+inline constexpr uint32_t kCloseBlockMs  = 5000U; // 张开流程结束后 5 秒内忽略夹取触发，之后需新的上升沿。
 
 void AppDeviceInit();
 

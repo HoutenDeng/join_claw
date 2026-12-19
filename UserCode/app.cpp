@@ -191,7 +191,7 @@ void update_1kHz()
     }
 }
 
-// 光电门 1 只负责开始夹取。运动、保持和防重夹期间仍记录电平，不补触发。
+// 始终记录光电门 8 的电平，防重夹期间的触发不补执行，持续遮挡也不会再次夹取。
 void PollPneumatic1kHz()
 {
     static uint8_t last = 0U;
