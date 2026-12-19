@@ -130,11 +130,21 @@ void update_1kHz()
         return;
     }
 
+    // 光电门触发闭合时 clamp_wait 清零，闭合和位置保持共用同一个 1 kHz 计时。
+    if (claw_state == ClawState::kGet && ++clamp_wait >= kAutoReleaseMs)
+    {
+        motor_ref_deg = motor_start_deg;
+        claw_hold     = false;
+        hold_ticks    = 0;
+        clamp_wait    = 0;
+        release_wait  = 0;
+        motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
+        claw_state = ClawState::kRelease;
+    }
+
     // 夹紧阶段：检测"夹到方块"（堵转）或轨迹正常到位，然后切到位置环保持。
     if (claw_state == ClawState::kGet && !claw_hold)
     {
-        ++clamp_wait;
-
         const float err_deg = motor_ref_deg - motor_angle_deg;
         const bool  stalled = std::fabs(motor->getVelocity()) < kClawStallRpm;
         if (err_deg > kClawStallErrDeg && stalled)
@@ -151,29 +161,17 @@ void update_1kHz()
             claw_hold_deg = std::fmin(motor_angle_deg + kClawHoldPreloadDeg, motor_ref_deg);
             claw_hold     = true;
             hold_ticks    = 0;
-            clamp_wait    = 0;
             clamp_still   = 0;
         }
     }
 
-    // 1 kHz：从首次发出内部位置指令开始计时，每 20 ms 重发一次。
+    // 保持阶段每 20 ms 重发一次内部位置指令。
     if (claw_hold)
     {
-        if (hold_ticks < kAutoReleaseMs)
-        {
-            if (hold_ticks % 20U == 0U)
-                motor->setInternalPosition(claw_hold_deg, 0.0f);
-            ++hold_ticks;
-            return;
-        }
-
-        // BR 无交接光电门，10 秒后由松开轨迹接管。
-        motor_ref_deg = motor_start_deg;
-        claw_hold     = false;
-        hold_ticks    = 0;
-        release_wait  = 0;
-        motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
-        claw_state = ClawState::kRelease;
+        if (hold_ticks % 20U == 0U)
+            motor->setInternalPosition(claw_hold_deg, 0.0f);
+        ++hold_ticks;
+        return;
     }
 
     static unsigned tick = 0;
