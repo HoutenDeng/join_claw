@@ -39,7 +39,7 @@ static_assert(kClawHoldMaxCurrentA >= 0.0f &&
               kClawHoldCurrentA <= kClawHoldMaxCurrentA,
               "Claw hold current exceeds the configured continuous current limit");
 
-inline constexpr float    kClawHoldPreloadDeg = 3.0f; // 原位置保持目标，也用作电流保持的补偿行程边界
+inline constexpr float    kClawHoldPreloadDeg = 30.0f; // 原位置保持目标，也用作电流保持的补偿行程边界
 inline constexpr float    kClawStallErrDeg    = 5.0f; // 距目标还差这么多且不动，认为夹到方块
 inline constexpr float    kClawStallRpm       = 2.0f; // 低于此速度认为电机静止
 inline constexpr uint32_t kClawStillMs        = 150;  // 连续静止多久判定堵转
