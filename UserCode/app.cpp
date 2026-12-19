@@ -108,7 +108,6 @@ void update_1kHz()
     if (close_block_ms > 0U)
         --close_block_ms;
 
-    // 张开结束后才开始防重夹计时。
     if (!claw_idle && claw_state == ClawState::kRelease)
     {
         ++release_wait;
@@ -117,7 +116,6 @@ void update_1kHz()
             claw_idle  = true;
             idle_ticks = 0;
             release_wait = 0;
-            close_block_ms = kCloseBlockMs;
             motor_trajectory->stop();
         }
     }
@@ -140,6 +138,7 @@ void update_1kHz()
         release_wait  = 0;
         motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
         claw_state = ClawState::kRelease;
+        close_block_ms = kCloseBlockMs; // 从发出张开指令时开始倒计时。
     }
 
     // 夹紧阶段：检测"夹到方块"（堵转）或轨迹正常到位，然后切到位置环保持。
