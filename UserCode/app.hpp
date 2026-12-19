@@ -23,7 +23,7 @@
 namespace join_claw
 {
 
-inline constexpr uint16_t kGpmdId    = 6;
+inline constexpr uint16_t kGpmdId    = 7;
 inline constexpr uint8_t  kGateMask1 = 1U << 0U; // 用来夹块
 inline constexpr float kClawTarget = 680.0f;
 
