@@ -24,7 +24,7 @@ namespace join_claw
 {
 
 inline constexpr uint16_t kGpmdId    = 7;
-inline constexpr uint8_t  kGateMask1 = 1U << 0U; // 用来夹块
+inline constexpr uint8_t  kGateMask1 = 1U << 7U; // 用来夹块
 inline constexpr float kClawTarget = 680.0f;
 
 inline constexpr float    kClawHoldPreloadDeg = 30.0f; // 夹紧时额外预压，不超过闭合目标
