@@ -214,10 +214,18 @@ void update_1kHz()
 void PollPneumatic1kHz()
 {
     static uint8_t last = 0U;
+    static uint16_t close_block_ms = 0U;
     const uint8_t  now  = pneumatic.getInputs();
+    const bool release_edge = (now & kGateMask2) != 0U && (last & kGateMask2) == 0U;
+
+    // 1 kHz：光电门 2 每次上升沿起屏蔽闭合 1 秒。仍更新 last，不补触发。
+    if (release_edge)
+        close_block_ms = 1000U;
+    else if (close_block_ms > 0U)
+        --close_block_ms;
 
     // 夹爪光电门触发
-    if ((now & kGateMask1) != 0U && (last & kGateMask1) == 0U)
+    if (close_block_ms == 0U && (now & kGateMask1) != 0U && (last & kGateMask1) == 0U)
     {
         switch (claw_state)
         {
@@ -247,7 +255,7 @@ void PollPneumatic1kHz()
     }
 
     // 交接光电门触发
-    if ((now & kGateMask2) != 0U && (last & kGateMask2) == 0U)
+    if (release_edge)
     {
         switch (claw_state)
         {
