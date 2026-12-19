@@ -14,8 +14,14 @@ volatile float motor_ref_deg   = 100.0f;
 volatile float motor_angle_deg = 0.0f;
 volatile float motor_start_deg = 0.0f;
 bool           claw_idle       = false;
+bool           claw_hold       = false;
 uint32_t       idle_ticks      = 0;
+uint32_t       hold_ticks      = 0;
+uint32_t       close_block_ms  = 0;
+uint32_t       clamp_wait      = 0;
+uint32_t       clamp_still     = 0;
 uint32_t       release_wait    = 0;
+float          claw_hold_deg   = 0.0f;
 
 bsp::can::Can                            can_bus{ hfdcan1 };
 memory::StaticObject<GPMDMotor>          motor;
@@ -86,14 +92,23 @@ void app_device_enableControl()
 {
     Check(motor_trajectory->enable());
     motor->setReady(); // 复位点不保持，直接断输出
-    claw_idle = true;  // 锁存：等第一次夹紧再恢复
+    claw_idle   = true;  // 锁存：等第一次夹紧再恢复
+    claw_hold   = false;
+    idle_ticks  = 0;
+    hold_ticks  = 0;
+    close_block_ms = 0;
+    clamp_wait  = 0;
+    clamp_still = 0;
 }
 
 void update_1kHz()
 {
     motor_angle_deg = motor->getAngle();
 
-    // 只在"松开位 + 轨迹走完"这一刻锁存一次，之后不再用 2° 窗口反复判断
+    if (close_block_ms > 0U)
+        --close_block_ms;
+
+    // 张开结束后才开始防重夹计时。
     if (!claw_idle && claw_state == ClawState::kRelease)
     {
         ++release_wait;
@@ -102,6 +117,7 @@ void update_1kHz()
             claw_idle  = true;
             idle_ticks = 0;
             release_wait = 0;
+            close_block_ms = kCloseBlockMs;
             motor_trajectory->stop();
         }
     }
@@ -112,6 +128,52 @@ void update_1kHz()
             motor->setReady(); // 20 ms 心跳，防止单帧被电调请求缓存丢掉
         idle_ticks = (idle_ticks + 1) % 20;
         return;
+    }
+
+    // 夹紧阶段：检测"夹到方块"（堵转）或轨迹正常到位，然后切到位置环保持。
+    if (claw_state == ClawState::kGet && !claw_hold)
+    {
+        ++clamp_wait;
+
+        const float err_deg = motor_ref_deg - motor_angle_deg;
+        const bool  stalled = std::fabs(motor->getVelocity()) < kClawStallRpm;
+        if (err_deg > kClawStallErrDeg && stalled)
+            ++clamp_still;
+        else
+            clamp_still = 0;
+
+        if (motor_trajectory->isFinished() || clamp_still >= kClawStillMs ||
+            clamp_wait >= kClawTimeoutMs)
+        {
+            // 先把轨迹内部参考同步到实际位置，这样松开时会从实际位置重新规划。
+            motor_trajectory->stop();
+            // 在接触位置基础上多压一点来维持夹持力，但不超过原夹紧目标。
+            claw_hold_deg = std::fmin(motor_angle_deg + kClawHoldPreloadDeg, motor_ref_deg);
+            claw_hold     = true;
+            hold_ticks    = 0;
+            clamp_wait    = 0;
+            clamp_still   = 0;
+        }
+    }
+
+    // 1 kHz：从首次发出内部位置指令开始计时，每 20 ms 重发一次。
+    if (claw_hold)
+    {
+        if (hold_ticks < kAutoReleaseMs)
+        {
+            if (hold_ticks % 20U == 0U)
+                motor->setInternalPosition(claw_hold_deg, 0.0f);
+            ++hold_ticks;
+            return;
+        }
+
+        // BR 无交接光电门，10 秒后由松开轨迹接管。
+        motor_ref_deg = motor_start_deg;
+        claw_hold     = false;
+        hold_ticks    = 0;
+        release_wait  = 0;
+        motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
+        claw_state = ClawState::kRelease;
     }
 
     static unsigned tick = 0;
@@ -131,74 +193,31 @@ void update_1kHz()
     }
 }
 
-/**
- * @brief 检测光电门触发，改变电机目标位置。用上升沿检测光电门触发。
- *
- */
+// 光电门 1 只负责开始夹取。运动、保持和防重夹期间仍记录电平，不补触发。
 void PollPneumatic1kHz()
 {
     static uint8_t last = 0U;
     const uint8_t  now  = pneumatic.getInputs();
-
-    // 夹爪光电门触发
-    if ((now & kGateMask1) != 0U && (last & kGateMask1) == 0U)
-    {
-        switch (claw_state)
-        {
-        case ClawState::kGet:
-        {
-            motor_ref_deg = motor_start_deg;
-            claw_idle     = false; // 有新动作，恢复输出
-            motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
-            claw_state = ClawState::kRelease;
-            break;
-        }
-        case ClawState::kRelease:
-        {
-            motor_ref_deg = motor_start_deg + kClawTarget;
-            claw_idle     = false; // 有新动作，恢复输出
-            motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
-            claw_state = ClawState::kGet;
-            break;
-        }
-        default:
-        {
-            claw_state = ClawState::kRelease;
-            break;
-        }
-        }
-    }
-
-    // 交接光电门触发
-    if ((now & kGateMask2) != 0U && (last & kGateMask2) == 0U)
-    {
-        switch (claw_state)
-        {
-        case ClawState::kGet:
-        {
-            motor_ref_deg = motor_start_deg;
-            claw_idle     = false; // 有新动作，恢复输出
-            motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
-            claw_state = ClawState::kRelease;
-            break;
-        }
-        case ClawState::kRelease:
-        {
-            break;
-        }
-        default:
-        {
-            claw_state = ClawState::kRelease;
-            break;
-        }
-        }
-    }
+    const bool close_edge = (now & kGateMask1) != 0U && (last & kGateMask1) == 0U;
     last = now;
+
+    if (!close_edge || !claw_idle || close_block_ms != 0U)
+        return;
+
+    motor_ref_deg = motor_start_deg + kClawTarget;
+    claw_idle     = false;
+    claw_hold     = false;
+    release_wait  = 0;
+    clamp_wait    = 0;
+    clamp_still   = 0;
+    hold_ticks    = 0;
+    motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
+    claw_state = ClawState::kGet;
 }
 
 void ResetClaw()
 {
-    constexpr float    kStepDeg     = 350.0f; // 单步幅度：用它限速
+    constexpr float    kStepDeg     = 1050.0f; // 每次相对当前角度的回退目标，单位为度
     constexpr uint32_t kSampleMs    = 60;     // 采样周期
     constexpr float    kStillEpsDeg = 0.5f;   // 变化小于此值视为“没动”
     constexpr uint32_t kStallMs     = 240;    // 连续多久没动算堵转
