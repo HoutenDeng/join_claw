@@ -27,7 +27,7 @@ namespace join_claw
 inline constexpr uint16_t kGpmdId    = 6;
 inline constexpr uint8_t  kGateMask1 = 1U << 0U; // 用来夹块
 inline constexpr uint8_t  kGateMask2 = 1U << 1U; // 用来和br交接
-inline constexpr float kClawTarget = 680.0f;
+inline constexpr float kClawTarget = 1080.0f;
 
 // GPMD 的 q 轴电流，单位 A。确认闭合方向及静止持续电流上限后再填写。
 // 电流为 0 时保留原位置保持。上限仅约束软件指令，电调仍需独立保护。
