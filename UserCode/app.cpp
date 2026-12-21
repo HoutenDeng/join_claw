@@ -1,354 +1,52 @@
-#include "app.hpp"
 #include "cmsis_os2.h"
-#include <cstdlib>
-
-using GPMDMotor          = motors::GPMD;
-using MotorVelController = controllers::MotorVelController;
-using MotorTrajectory    = trajectory::MotorTrajectory<1>;
+#include "driverboard.hpp"
+#include "fdcan.h"
+#include "main.h"
 
 namespace join_claw
 {
 namespace
 {
-enum class HoldMode { kNone, kPosition, kCurrent, kReady };
-
-volatile float motor_ref_deg   = 100.0f;
-volatile float motor_angle_deg = 0.0f;
-volatile float motor_start_deg = 0.0f;
-bool           claw_idle       = false;
-HoldMode       claw_hold       = HoldMode::kNone;
-uint32_t       idle_ticks      = 0;
-uint32_t       hold_ticks      = 0;
-uint32_t       clamp_wait      = 0;
-uint32_t       clamp_still     = 0;
-uint32_t       release_wait    = 0;
-float          claw_hold_deg   = 0.0f;
-
-bsp::can::Can                            can_bus{ hfdcan1 };
-memory::StaticObject<GPMDMotor>          motor;
-memory::StaticObject<MotorVelController> motor_controller;
-memory::StaticObject<MotorTrajectory>    motor_trajectory;
-bsp::can::Can                            pneumatic_bus{ hfdcan2 };   // 新增
-DriverBoard                              pneumatic{ pneumatic_bus }; // 新增，默认 Immediate 模式
-ClawState                                claw_state = ClawState::kRelease;
-
+bsp::can::Can pneumatic_bus{hfdcan2};
+DriverBoard pneumatic{pneumatic_bus};
 } // namespace
+} // namespace join_claw
 
-void AppDeviceInit()
+extern "C" void Init(void*)
 {
-    INIT_OBJECT(motor, { .can = can_bus, .id = kGpmdId });
-
-    INIT_OBJECT(motor_controller,
-                motor,
-                {
-                        .ctrl_mode          = controllers::ControlMode::InternalVel,
-                        .internal_set_ratio = 1,
-                });
-
-    INIT_OBJECT(motor_trajectory,
-                &*motor_controller,
-                {
-                        .max_spd  = 12400.0f,    // deg/s
-                        .max_acc  = 496000.0f,   // deg/s²
-                        .max_jerk = 19840000.0f, // deg/s³
-                },
-                {
-                        .Kp             = 40.0f,
-                        .Kd             = 10.0f,
-                        .abs_output_max = 400.0f, // 位置补偿速度上限（deg/s）
-                });
-
-    // 初始化0号CAN_Filter，掩码模式配置接收哪些ID的报文
-    Check(GPMDMotor::CAN_FilterInit(can_bus, 0, kGpmdId) == bsp::can::Status::Ok);
-
-    // 配置对未命中的报文的处理方式（通过配置GlobalFilter来丢弃）
-    Check(can_bus.configure_filter(bsp::can::GlobalFilter{}) == bsp::can::Status::Ok);
-    // TDC，即发送延时补偿。CAN控制器发数据时也需要从RX引脚回读总线电平看是否发送成功，这个回路存在延迟，
-    // 需要利用TDC来延后采样时间防止判定为错帧
-
-    Check(can_bus.configure_tx_delay_compensation(
-                  { .enabled = true, .offset_mtq = 12, .filter_mtq = 0 }) == bsp::can::Status::Ok);
-    // 由于驱动库逻辑是在构造电机时就直接注册对应的回调函数，而start函数会把对应的总线回调注
-    //  册到HAL中，所以我们必须在构造电机之后再启动总线，否则会出现回调函数未注册的情况。
-    Check(can_bus.start() == bsp::can::Status::Ok);
-}
-
-void PneumaticInit()
-{
-    // hfdcan2 已由 MX_FDCAN2_Init() 按 1M/5M FD+BRS 配好。
-    // start() 负责配过滤器/TDC、注册接收回调、启动总线；必须在任务上下文调用。
-    Check(pneumatic.start());
-}
-
-void WaitAllConnected()
-{
-    while (!motor->isConnected())
+    using join_claw::pneumatic;
+    if (!pneumatic.start())
     {
-        motor->setReady();
+        Error_Handler();
+        return;
+    }
+
+    // 等待首帧获取实际电平。上电时已遮挡不算上升沿。
+    while (pneumatic.receivedFrames() == 0U)
         osDelay(1);
-    }
-}
 
-void app_device_enableControl()
-{
-    Check(motor_trajectory->enable());
-    motor->setReady(); // 复位点不保持，直接断输出
-    claw_idle   = true;  // 锁存：等第一次夹紧再恢复
-    claw_hold   = HoldMode::kNone;
-    idle_ticks  = 0;
-    hold_ticks  = 0;
-    clamp_wait  = 0;
-    clamp_still = 0;
-}
-
-void update_1kHz()
-{
-    motor_angle_deg = motor->getAngle();
-
-    // 只在"松开位 + 轨迹走完"这一刻锁存一次，之后不再用 2° 窗口反复判断
-    if (!claw_idle && claw_state == ClawState::kRelease)
-    {
-        ++release_wait;
-        if (motor_trajectory->isFinished() || release_wait >= 1000) // 1 s 兜底
-        {
-            claw_idle  = true;
-            idle_ticks = 0;
-            release_wait = 0;
-            motor_trajectory->stop();
-        }
-    }
-
-    if (claw_idle)
-    {
-        if (idle_ticks == 0)
-            motor->setReady(); // 20 ms 心跳，防止单帧被电调请求缓存丢掉
-        idle_ticks = (idle_ticks + 1) % 20;
-        return;
-    }
-
-    // 只在持续堵转时允许电流保持，到位和超时仍用原来的位置保持。
-    if (claw_state == ClawState::kGet && claw_hold == HoldMode::kNone)
-    {
-        ++clamp_wait;
-
-        const float err_deg = motor_ref_deg - motor_angle_deg;
-        const bool  stalled = std::fabs(motor->getVelocity()) < kClawStallRpm;
-        if (err_deg > kClawStallErrDeg && stalled)
-            ++clamp_still;
-        else
-            clamp_still = 0;
-
-        const bool finished = motor_trajectory->isFinished();
-        const bool timeout  = clamp_wait >= kClawTimeoutMs;
-        const bool contact  = clamp_still >= kClawStillMs;
-        if (finished || contact || timeout)
-        {
-            // 先把轨迹内部参考同步到实际位置，这样松开时会从实际位置重新规划。
-            motor_trajectory->stop();
-            claw_hold_deg = std::fmin(motor_angle_deg + kClawHoldPreloadDeg, motor_ref_deg);
-            // 未离开松开原点就堵转时，也不施加持续电流。
-            const bool use_current = kClawHoldCurrentA != 0.0f && contact && !finished &&
-                                     !timeout && motor_angle_deg > motor_start_deg;
-            claw_hold     = use_current ? HoldMode::kCurrent : HoldMode::kPosition;
-            hold_ticks    = 0;
-            clamp_wait    = 0;
-            clamp_still   = 0;
-        }
-    }
-
-    // 每毫秒检查电流保持，退出时立即换帧，本轮不自动重新加电流。
-    if (claw_hold == HoldMode::kCurrent)
-    {
-        const float rpm = motor->getVelocity();
-        if (!motor->isConnected() || !std::isfinite(motor_angle_deg) ||
-            !std::isfinite(rpm) || !std::isfinite(motor->getCurrent()))
-        {
-            claw_hold  = HoldMode::kReady;
-            hold_ticks = 0;
-        }
-        else if (motor_angle_deg >= claw_hold_deg || std::fabs(rpm) >= kClawStallRpm)
-        {
-            // 夹块移开或电机重新转动时，恢复原位置目标，避免持续加速。
-            claw_hold  = HoldMode::kPosition;
-            hold_ticks = 0;
-        }
-    }
-
-    // 切换时立即发指令，此后每 20 ms 重发。保持期间不再发轨迹速度帧。
-    if (claw_hold != HoldMode::kNone)
-    {
-        if (hold_ticks == 0)
-        {
-            if (claw_hold == HoldMode::kCurrent)
-                motor->setCurrent(kClawHoldCurrentA);
-            else if (claw_hold == HoldMode::kPosition)
-                motor->setInternalPosition(claw_hold_deg, 0.0f);
-            else
-                motor->setReady();
-        }
-        hold_ticks = (hold_ticks + 1) % 20;
-        return;
-    }
-
-    static unsigned tick = 0;
-    ++tick;
-    if (tick % 2 == 1)
-    {
-        motor_trajectory->errorUpdate();
-    }
-    else if (tick == 10)
-    {
-        motor_trajectory->profileUpdate(0.010f);
-        tick = 0;
-    }
-    else
-    {
-        motor_trajectory->controllerUpdate();
-    }
-}
-
-/**
- * @brief 检测光电门触发，改变电机目标位置。用上升沿检测光电门触发。
- *
- */
-void PollPneumatic1kHz()
-{
-    static uint8_t last = 0U;
-    static uint16_t close_block_ms = 0U;
-    const uint8_t  now  = pneumatic.getInputs();
-    const bool release_edge = (now & kGateMask2) != 0U && (last & kGateMask2) == 0U;
-
-    // 1 kHz：光电门 2 每次上升沿起屏蔽闭合 1 秒。仍更新 last，不补触发。
-    if (release_edge)
-        close_block_ms = 1000U;
-    else if (close_block_ms > 0U)
-        --close_block_ms;
-
-    // 夹爪光电门触发
-    if (close_block_ms == 0U && (now & kGateMask1) != 0U && (last & kGateMask1) == 0U)
-    {
-        switch (claw_state)
-        {
-        case ClawState::kGet:
-        {
-            break;
-        }
-        case ClawState::kRelease:
-        {
-            motor_ref_deg = motor_start_deg + kClawTarget;
-            claw_idle     = false; // 有新动作，恢复输出
-            claw_hold     = HoldMode::kNone;
-            release_wait  = 0;
-            clamp_wait    = 0;
-            clamp_still   = 0;
-            hold_ticks    = 0;
-            motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
-            claw_state = ClawState::kGet;
-            break;
-        }
-        default:
-        {
-            claw_state = ClawState::kRelease;
-            break;
-        }
-        }
-    }
-
-    // 交接光电门触发
-    if (release_edge)
-    {
-        switch (claw_state)
-        {
-        case ClawState::kGet:
-        {
-            if (claw_hold == HoldMode::kCurrent)
-                motor->setCurrent(0.0f); // 立即撤销保持电流，下一周期由松开轨迹接管
-            motor_ref_deg = motor_start_deg;
-            claw_idle     = false; // 有新动作，恢复输出
-            claw_hold     = HoldMode::kNone;
-            clamp_wait    = 0;
-            clamp_still   = 0;
-            hold_ticks    = 0;
-            motor_trajectory->setTarget(motor_ref_deg, trajectory::LinkMode::PreviousCurve);
-            claw_state = ClawState::kRelease;
-            break;
-        }
-        case ClawState::kRelease:
-        {
-            break;
-        }
-        default:
-        {
-            claw_state = ClawState::kRelease;
-            break;
-        }
-        }
-    }
-    last = now;
-}
-
-void ResetClaw()
-{
-    constexpr float    kStepDeg     = 1050.0f; // 每次相对当前角度的回退目标，单位为度
-    constexpr uint32_t kSampleMs    = 60;     // 采样周期
-    constexpr float    kStillEpsDeg = 0.5f;   // 变化小于此值视为“没动”
-    constexpr uint32_t kStallMs     = 240;    // 连续多久没动算堵转
-
-    float    last  = motor->getAngle();
-    uint32_t still = 0;
+    constexpr std::uint32_t kGate = 8U; // 光电门 8，输出仍为通道 1
+    bool last = pneumatic.getInput(kGate);
+    bool output_high = false; // 1 号输出初始为低，第一次触发切到高
+    bool pending = true;
 
     for (;;)
     {
-        motor_angle_deg = motor->getAngle();
-        motor_ref_deg   = motor_angle_deg - kStepDeg;
-        motor->setInternalPosition(motor_ref_deg, 0.0f);
+        const bool now = pneumatic.getInput(kGate);
+        if (now && !last)
+        {
+            output_high = !output_high;
+            pending = true;
+        }
+        last = now;
 
-        osDelay(kSampleMs);
-
-        const float now = motor->getAngle();
-        still           = (std::abs(now - last) < kStillEpsDeg) ? still + kSampleMs : 0;
-        last            = now;
-
-        if (still >= kStallMs) // 顶到限位
-            break;
+        if (pending)
+        {
+            // 0x100 同时控制 8 路，保留 2～8 路回读状态，只修改 bit0。
+            const auto others = pneumatic.getOutputStates() & 0xFEU;
+            const auto mask = static_cast<std::uint8_t>(others | (output_high ? 1U : 0U));
+            pending = !pneumatic.setOutputs(mask); // 未受理时重试，不重复翻转
+        }
+        osDelay(1);
     }
-
-    motor_start_deg = motor->getAngle();
-    motor_ref_deg   = motor_start_deg;
-    motor->setReady();
-}
-
-} // namespace join_claw
-
-extern "C" void TIM_Callback_1kHz(TIM_HandleTypeDef* htim)
-{
-    if (htim != &htim5)
-        return;
-    // 驱动库的看门狗服务， 每次更新时把snack喂狗， 每次收到电机反馈时补满snack，
-    // 如果snack被吃完了说明电机掉线了， 可以用来检测电机在线状态。
-    service::Watchdog::EatAll();
-    join_claw::update_1kHz();
-    join_claw::PollPneumatic1kHz();
-}
-
-extern "C" void Init(void* argument)
-{
-    /* 初始化代码 */
-    join_claw::PneumaticInit();
-    join_claw::AppDeviceInit();
-    join_claw::WaitAllConnected();
-    join_claw::ResetClaw();
-    join_claw::Check(HAL_TIM_RegisterCallback(&htim5,
-                                              HAL_TIM_PERIOD_ELAPSED_CB_ID,
-                                              TIM_Callback_1kHz) == HAL_OK);
-    join_claw::app_device_enableControl();
-    join_claw::Check(HAL_TIM_Base_Start_IT(&htim5) == HAL_OK);
-    /* 初始化完成后退出线程 */
-    ETH_Init();
-    osThreadExit();
-}
-
-extern "C" void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
-{
-    bsp::gpio::DispatchExtiInterrupt(GPIO_Pin);
 }
