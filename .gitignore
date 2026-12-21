@@ -53,3 +53,8 @@ startup_stm32*.s
 .DS_Store
 Thumbs.db
 
+
+# Local motor current capture and Ozone settings
+/grip.csv
+*.jdebug
+*.jdebug.user
